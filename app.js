@@ -346,6 +346,23 @@ function goalFulfillments(g) {
 function goalFulfilledTotal(g) {
   return goalFulfillments(g).reduce((s, e) => s + parseFloat(e.amount || 0), 0);
 }
+// Fulfilled entries live on the account (auth user_metadata.goal_fulfillments),
+// keyed by savings goal id, like weight_log — no database schema change needed.
+async function getGoalFulfillmentMap() {
+  try {
+    const { data: { user } } = await sb.auth.getUser();
+    const m = user?.user_metadata?.goal_fulfillments;
+    return (m && typeof m === 'object' && !Array.isArray(m)) ? m : {};
+  } catch (_) { return {}; }
+}
+async function saveGoalFulfillmentMap(map) {
+  const { error } = await sb.auth.updateUser({ data: { goal_fulfillments: map } });
+  if (error) throw new Error(error.message || 'Could not save');
+}
+function attachFulfillments(goals, map) {
+  goals.forEach(g => { g.fulfillments = Array.isArray(map[g.id]) ? map[g.id] : []; });
+  return goals;
+}
 function goalProgress(g) {
   const saved     = parseFloat(g.current_amount || 0);
   const fulfilled = goalFulfilledTotal(g);
@@ -698,6 +715,7 @@ async function loadDashboard(silent = false) {
     }
     const results = await Promise.all(basePromises);
     const [txns, budgets, goals, snapshots, allIncomeGoals, incomeTxns] = results;
+    attachFulfillments(goals, await getGoalFulfillmentMap());
     const allCardTxns = _cardBalanceCache || results[6] || [];
     if (!_cardBalanceCache && results[6]) _cardBalanceCache = results[6];
 
@@ -1472,7 +1490,11 @@ async function loadSavings(silent = false) {
   const el = document.getElementById('savings-content');
   if (!silent) el.innerHTML = '<div class="loading-spinner"><div class="spinner"></div></div>';
   try {
-    const goals = await api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=*&order=created_at`);
+    const [goals, fmap] = await Promise.all([
+      api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=*&order=created_at`),
+      getGoalFulfillmentMap(),
+    ]);
+    attachFulfillments(goals, fmap);
     const totalSaved     = goals.reduce((s, g) => s + goalProgress(g).saved, 0);
     const totalFulfilled = goals.reduce((s, g) => s + goalProgress(g).fulfilled, 0);
     const totalTarget    = goals.reduce((s, g) => s + goalProgress(g).target, 0);
@@ -1661,6 +1683,8 @@ async function deleteGoal(id) {
   if (!await showConfirm('Delete this savings goal?')) return;
   try {
     await api('DELETE', 'savings_goals', `id=eq.${id}`);
+    const map = await getGoalFulfillmentMap();
+    if (map[id]) { delete map[id]; await saveGoalFulfillmentMap(map).catch(() => {}); }
     showToast('Deleted', 'success'); loadSavings(true);
   } catch (e) { showToast(e.message, 'error'); }
 }
@@ -1709,10 +1733,10 @@ async function submitLogFulfilled(id) {
       date,
       subtracted: parseFloat(subtracted.toFixed(2)),
     };
-    const fulfillments = [...goalFulfillments(goal), entry];
-    const patch = { fulfillments };
-    if (subtracted) patch.current_amount = parseFloat((saved - subtracted).toFixed(2));
-    await api('PATCH', 'savings_goals', `id=eq.${id}`, patch);
+    const map = await getGoalFulfillmentMap();
+    map[id] = [...(Array.isArray(map[id]) ? map[id] : []), entry];
+    await saveGoalFulfillmentMap(map);
+    if (subtracted) await api('PATCH', 'savings_goals', `id=eq.${id}`, { current_amount: parseFloat((saved - subtracted).toFixed(2)) });
     closeModal();
     showToast(subtracted ? 'Fulfilled amount logged and removed from saved balance' : 'Fulfilled amount logged', 'success');
     loadSavings(true);
@@ -1725,15 +1749,16 @@ async function deleteFulfilled(goalId, entryId) {
     const rows = await api('GET', 'savings_goals', `id=eq.${goalId}&select=*`);
     const goal = rows[0];
     if (!goal) { showToast('Goal not found', 'error'); return; }
-    const entries = goalFulfillments(goal);
+    const map = await getGoalFulfillmentMap();
+    const entries = Array.isArray(map[goalId]) ? map[goalId] : [];
     const entry = entries.find(e => String(e.id) === String(entryId));
     const next = entries.filter(e => String(e.id) !== String(entryId));
-    const patch = { fulfillments: next };
+    if (next.length) map[goalId] = next; else delete map[goalId];
+    await saveGoalFulfillmentMap(map);
     const restore = entry ? parseFloat(entry.subtracted || 0) : 0;
     if (restore) {
-      patch.current_amount = parseFloat((parseFloat(goal.current_amount || 0) + restore).toFixed(2));
+      await api('PATCH', 'savings_goals', `id=eq.${goalId}`, { current_amount: parseFloat((parseFloat(goal.current_amount || 0) + restore).toFixed(2)) });
     }
-    await api('PATCH', 'savings_goals', `id=eq.${goalId}`, patch);
     showToast('Fulfilled amount removed', 'success');
     loadSavings(true);
   } catch (e) { showToast(e.message, 'error'); }
