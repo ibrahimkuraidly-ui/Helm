@@ -337,6 +337,22 @@ function fmt(n)      { return '$' + Math.abs(n || 0).toLocaleString('en-US', { m
 function fmtS(n)     { return '$' + Math.abs(n || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }); }
 function fmtDate(d)  { return new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); }
 function pct(a, b)   { return b ? Math.min(100, Math.round((a / b) * 100)) : 0; }
+function escHtml(s)  { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function goalFulfillments(g) {
+  let raw = g && g.fulfillments;
+  if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch { return []; } }
+  return Array.isArray(raw) ? raw.filter(e => e && typeof e === 'object') : [];
+}
+function goalFulfilledTotal(g) {
+  return goalFulfillments(g).reduce((s, e) => s + parseFloat(e.amount || 0), 0);
+}
+function goalProgress(g) {
+  const saved     = parseFloat(g.current_amount || 0);
+  const fulfilled = goalFulfilledTotal(g);
+  const target    = parseFloat(g.target_amount) || 0;
+  const progress  = saved + fulfilled;
+  return { saved, fulfilled, target, progress, remaining: Math.max(0, target - progress) };
+}
 function txnDesc(t)  { if (!t.description) return t.category; try { return JSON.parse(t.description).d || t.category; } catch { return t.description; } }
 function txnCard(t)  { if (!t.description) return 'Debit'; try { return JSON.parse(t.description).pm || 'Debit'; } catch { return 'Debit'; } }
 
@@ -843,13 +859,15 @@ async function loadDashboard(silent = false) {
     if (goals.length) {
       html += `<div class="card"><div class="card-title">Savings Goals</div>`;
       goals.slice(0, 3).forEach(g => {
-        const p = pct(parseFloat(g.current_amount || 0), parseFloat(g.target_amount));
+        const gp = goalProgress(g);
+        const p  = pct(gp.progress, gp.target);
         html += `<div style="margin-bottom:10px">
           <div style="display:flex;justify-content:space-between;margin-bottom:4px">
-            <span style="font-size:13px;color:var(--text)">${g.name}</span>
-            <span style="font-size:12px;color:var(--muted)">${privVal(fmtS(g.current_amount))} / ${privVal(fmtS(g.target_amount))}</span>
+            <span style="font-size:13px;color:var(--text)">${escHtml(g.name)}</span>
+            <span style="font-size:12px;color:var(--muted)">${privVal(fmtS(gp.progress))} / ${privVal(fmtS(gp.target))}</span>
           </div>
           <div class="progress-bar"><div class="progress-fill safe" style="width:${p}%"></div></div>
+          ${gp.fulfilled ? `<div style="font-size:11px;color:var(--muted);margin-top:3px">Includes ${privVal(fmtS(gp.fulfilled))} already fulfilled</div>` : ''}
         </div>`;
       });
       html += `</div>`;
@@ -1455,8 +1473,9 @@ async function loadSavings(silent = false) {
   if (!silent) el.innerHTML = '<div class="loading-spinner"><div class="spinner"></div></div>';
   try {
     const goals = await api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=*&order=created_at`);
-    const totalSaved  = goals.reduce((s, g) => s + parseFloat(g.current_amount || 0), 0);
-    const totalTarget = goals.reduce((s, g) => s + parseFloat(g.target_amount), 0);
+    const totalSaved     = goals.reduce((s, g) => s + goalProgress(g).saved, 0);
+    const totalFulfilled = goals.reduce((s, g) => s + goalProgress(g).fulfilled, 0);
+    const totalTarget    = goals.reduce((s, g) => s + goalProgress(g).target, 0);
 
     let html = `<div class="page-header">
       <span class="section-title">Savings Goals</span>
@@ -1468,7 +1487,19 @@ async function loadSavings(silent = false) {
         <div style="display:flex;justify-content:space-between;margin-bottom:4px">
           <span style="color:var(--muted);font-size:13px">Total Saved</span>
           <span style="font-weight:700;color:var(--green)">${privVal(fmt(totalSaved))}</span>
+        </div>`;
+      if (totalFulfilled > 0) {
+        html += `
+        <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+          <span style="color:var(--muted);font-size:13px">Already Fulfilled</span>
+          <span style="font-weight:700;color:var(--green)">${privVal(fmt(totalFulfilled))}</span>
         </div>
+        <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+          <span style="color:var(--muted);font-size:13px">Toward Goals</span>
+          <span style="font-weight:700">${privVal(fmt(totalSaved + totalFulfilled))}</span>
+        </div>`;
+      }
+      html += `
         <div style="display:flex;justify-content:space-between">
           <span style="color:var(--muted);font-size:13px">Total Target</span>
           <span style="font-weight:700">${privVal(fmt(totalTarget))}</span>
@@ -1476,40 +1507,64 @@ async function loadSavings(silent = false) {
       </div>`;
 
       goals.forEach(g => {
-        const p   = pct(parseFloat(g.current_amount || 0), parseFloat(g.target_amount));
+        const gp  = goalProgress(g);
+        const p   = pct(gp.progress, gp.target);
         let extra = '';
         let monthlyNeeded = null;
         if (g.target_date) {
           const diff = Math.ceil((new Date(g.target_date) - new Date()) / 86400000);
           if (diff > 0) {
             extra = `${diff} days left`;
-            const stillNeeded = parseFloat(g.target_amount) - parseFloat(g.current_amount || 0);
-            if (stillNeeded > 0) {
+            if (gp.remaining > 0) {
               const monthsLeft = Math.max(1, Math.ceil(diff / 30.44));
-              monthlyNeeded = stillNeeded / monthsLeft;
+              monthlyNeeded = gp.remaining / monthsLeft;
             }
           } else {
             extra = 'Past target date';
           }
         }
+        const entries = goalFulfillments(g).slice().sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+        let fulfillHtml = '<button class="btn btn-sm btn-secondary fulfill-add" onclick="openLogFulfilled(\'' + g.id + '\')">Log fulfilled</button>';
+        if (entries.length) {
+          fulfillHtml = `<div class="fulfill-list">
+            <div class="fulfill-list-title">Fulfilled</div>`;
+          entries.forEach(e => {
+            const eid = String(e.id || '').replace(/[^a-zA-Z0-9_-]/g, '');
+            fulfillHtml += `<div class="fulfill-item">
+              <div class="fulfill-item-left">
+                <div class="fulfill-item-title">${escHtml(e.label || 'Fulfilled')}</div>
+                <div class="fulfill-item-sub">${e.date ? fmtDate(e.date) : ''}</div>
+              </div>
+              <span class="fulfill-item-amt">${privVal(fmt(e.amount))}</span>
+              <button class="btn btn-sm btn-danger" onclick="deleteFulfilled('${g.id}','${eid}')">✕</button>
+            </div>`;
+          });
+          fulfillHtml += `</div>
+            <button class="btn btn-sm btn-secondary fulfill-add" onclick="openLogFulfilled('${g.id}')">+ Log another</button>`;
+        }
         html += `<div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:8px">
-            <div>
-              <div style="font-size:16px;font-weight:700">${g.name}</div>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:8px;gap:8px;flex-wrap:wrap">
+            <div style="min-width:0;flex:1">
+              <div style="font-size:16px;font-weight:700">${escHtml(g.name)}</div>
               ${extra ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">${extra}${monthlyNeeded ? ` · <span style="color:var(--accent)">${fmt(monthlyNeeded)}/mo needed</span>` : ''}</div>` : ''}
             </div>
-            <div style="display:flex;gap:6px">
-              <button class="btn btn-sm btn-primary" onclick="openDeposit('${g.id}',${parseFloat(g.current_amount || 0)})">+ Add</button>
-              <button class="btn btn-sm btn-secondary" onclick="openWithdraw('${g.id}',${parseFloat(g.current_amount || 0)})">− Withdraw</button>
+            <div class="goal-actions">
+              <button class="btn btn-sm btn-primary" onclick="openDeposit('${g.id}',${gp.saved})">+ Add</button>
+              <button class="btn btn-sm btn-secondary" onclick="openWithdraw('${g.id}',${gp.saved})">− Withdraw</button>
               <button class="btn btn-sm btn-danger" onclick="deleteGoal('${g.id}')">✕</button>
             </div>
           </div>
           <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px">
-            <span style="color:var(--green);font-weight:700">${privVal(fmt(g.current_amount))}</span>
-            <span style="color:var(--muted)">of ${privVal(fmt(g.target_amount))}</span>
+            <span style="color:var(--green);font-weight:700">${privVal(fmt(gp.progress))}</span>
+            <span style="color:var(--muted)">of ${privVal(fmt(gp.target))}</span>
           </div>
+          ${gp.fulfilled ? `<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-bottom:6px">
+            <span>Saved ${privVal(fmt(gp.saved))} · Fulfilled ${privVal(fmt(gp.fulfilled))}</span>
+            <span>${gp.remaining > 0 ? privVal(fmt(gp.remaining)) + ' remaining' : 'Goal met'}</span>
+          </div>` : (gp.remaining > 0 ? `<div style="text-align:right;font-size:12px;color:var(--muted);margin-bottom:6px">${privVal(fmt(gp.remaining))} remaining</div>` : '')}
           <div class="progress-bar"><div class="progress-fill safe" style="width:${p}%"></div></div>
           <div style="text-align:right;font-size:12px;color:var(--muted);margin-top:4px">${p}% complete</div>
+          ${fulfillHtml}
         </div>`;
       });
     } else {
@@ -1607,6 +1662,80 @@ async function deleteGoal(id) {
   try {
     await api('DELETE', 'savings_goals', `id=eq.${id}`);
     showToast('Deleted', 'success'); loadSavings(true);
+  } catch (e) { showToast(e.message, 'error'); }
+}
+
+function openLogFulfilled(id) {
+  document.getElementById('modal-root').innerHTML = `
+    <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+      <div class="modal">
+        <div class="modal-title">Log Fulfilled Amount</div>
+        <div style="font-size:13px;color:var(--muted);margin-top:-10px;margin-bottom:16px;line-height:1.45">For things you've already paid toward this goal, like a plane ticket. It still counts toward completion even after the money is spent.</div>
+        <div class="field"><label>What did you pay for?</label><input type="text" id="ff-label" placeholder="e.g. Plane ticket"></div>
+        <div class="field"><label>Amount</label><input type="number" id="ff-amount" placeholder="0.00" step="0.01" min="0" inputmode="decimal"></div>
+        <div class="field"><label>Date</label><input type="date" id="ff-date" value="${localToday()}"></div>
+        <div class="field-check">
+          <input type="checkbox" id="ff-subtract" checked>
+          <div class="field-check-body">
+            <label for="ff-subtract">Also remove this from the saved balance</label>
+            <div class="hint">Use this if you paid from this goal's savings, so the spent money isn't counted twice.</div>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button class="btn btn-primary" onclick="submitLogFulfilled('${id}')">Save</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function submitLogFulfilled(id) {
+  const label = document.getElementById('ff-label').value.trim();
+  const amount = parseFloat(document.getElementById('ff-amount').value);
+  const date = document.getElementById('ff-date').value || localToday();
+  const subtract = document.getElementById('ff-subtract').checked;
+  if (!label) { showToast('Enter what you paid for', 'error'); return; }
+  if (!amount || amount <= 0) { showToast('Enter an amount', 'error'); return; }
+  try {
+    const rows = await api('GET', 'savings_goals', `id=eq.${id}&select=*`);
+    const goal = rows[0];
+    if (!goal) { showToast('Goal not found', 'error'); return; }
+    const saved = parseFloat(goal.current_amount || 0);
+    const subtracted = subtract ? Math.min(amount, Math.max(0, saved)) : 0;
+    const entry = {
+      id: (crypto.randomUUID && crypto.randomUUID()) || ('f-' + Date.now() + '-' + Math.random().toString(36).slice(2)),
+      label,
+      amount: parseFloat(amount.toFixed(2)),
+      date,
+      subtracted: parseFloat(subtracted.toFixed(2)),
+    };
+    const fulfillments = [...goalFulfillments(goal), entry];
+    const patch = { fulfillments };
+    if (subtracted) patch.current_amount = parseFloat((saved - subtracted).toFixed(2));
+    await api('PATCH', 'savings_goals', `id=eq.${id}`, patch);
+    closeModal();
+    showToast(subtracted ? 'Fulfilled amount logged and removed from saved balance' : 'Fulfilled amount logged', 'success');
+    loadSavings(true);
+  } catch (e) { showToast(e.message, 'error'); }
+}
+
+async function deleteFulfilled(goalId, entryId) {
+  if (!await showConfirm('Remove this fulfilled amount?')) return;
+  try {
+    const rows = await api('GET', 'savings_goals', `id=eq.${goalId}&select=*`);
+    const goal = rows[0];
+    if (!goal) { showToast('Goal not found', 'error'); return; }
+    const entries = goalFulfillments(goal);
+    const entry = entries.find(e => String(e.id) === String(entryId));
+    const next = entries.filter(e => String(e.id) !== String(entryId));
+    const patch = { fulfillments: next };
+    const restore = entry ? parseFloat(entry.subtracted || 0) : 0;
+    if (restore) {
+      patch.current_amount = parseFloat((parseFloat(goal.current_amount || 0) + restore).toFixed(2));
+    }
+    await api('PATCH', 'savings_goals', `id=eq.${goalId}`, patch);
+    showToast('Fulfilled amount removed', 'success');
+    loadSavings(true);
   } catch (e) { showToast(e.message, 'error'); }
 }
 

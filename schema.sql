@@ -35,6 +35,7 @@ create table savings_goals (
   name           text not null,
   target_amount  numeric(10,2) not null,
   current_amount numeric(10,2) default 0,
+  fulfillments   jsonb not null default '[]'::jsonb,  -- [{id, label, amount, date, subtracted}]
   target_date    date,
   created_at     timestamptz default now()
 );
