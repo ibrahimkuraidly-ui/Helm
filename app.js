@@ -1788,7 +1788,10 @@ async function loadPortfolio(silent = false) {
       api('GET', 'savings_goals',        `user_id=eq.${currentUserId}&select=current_amount`).catch(() => []),
     ]);
     _accountsCache = accounts;
+    await loadSettings().catch(() => {});
     await loadSideAccount().catch(() => {});
+    const tradingAcct = findTradingAccount(accounts);
+    if (tradingAcct) rememberTradingAccountLink(tradingAcct).catch(() => {});
 
     // Build holdings map
     const holdingsByAcct = {};
@@ -1804,6 +1807,29 @@ async function loadPortfolio(silent = false) {
 
     // Same-day snapshot upsert in place, including a $0 total if holdings were cleared
     const todayStr = localToday();
+    let tradingLogged = null, tradingTracked = null, tradingMode = null, tradingDisplay = null, tradingPriced = false, tradingLastDate = '';
+    if (tradingAcct) {
+      tradingTracked = sideAccountValue(sideQuotes);
+      tradingPriced = _sidePos.some(pr => sideQuotes[pr.s]?.price > 0);
+      tradingMode = sideValueMode();
+      const tSnaps = snapshots.filter(sn => sn.account_id === tradingAcct.id);
+      const lastT = tSnaps[tSnaps.length - 1];
+      if (lastT) {
+        tradingLogged = parseFloat(lastT.balance);
+        tradingLastDate = new Date(lastT.date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+      }
+      tradingDisplay = tradingDisplayValue(tradingLogged, tradingTracked, tradingMode);
+      if (shouldUpsertTracked(tradingLogged, tradingTracked, tradingMode)) {
+        try {
+          await upsertTodaySnapshot(tradingAcct.id, tradingDisplay);
+          let updated = false;
+          snapshots.forEach(sn => {
+            if (sn.account_id === tradingAcct.id && sn.date === todayStr) { sn.balance = tradingDisplay; updated = true; }
+          });
+          if (!updated) snapshots.push({ account_id: tradingAcct.id, date: todayStr, balance: tradingDisplay });
+        } catch (_) {}
+      }
+    }
     for (const a of accounts) {
       if (a.account_type !== 'Crypto') continue;
       const live = holdingsLiveValue(holdingsByAcct[a.id] || [], livePrices);
@@ -1859,7 +1885,7 @@ async function loadPortfolio(silent = false) {
         <div style="font-size:11px;color:var(--muted);margin-top:2px" id="gold-change"></div>
       </div>
     </div>
-    ${sideAccountCardHtml(sideQuotes)}`;
+    ${tradingAcct ? '' : sideLinkCardHtml(accounts)}`;
 
     if (chartDates.length > 1) {
       html += `<div class="card"><div class="card-title">Portfolio Value</div><div class="chart-wrap"><canvas id="invest-chart"></canvas></div></div>`;
@@ -1867,6 +1893,13 @@ async function loadPortfolio(silent = false) {
 
     if (accounts.length) {
       accounts.forEach(a => {
+        if (tradingAcct && a.id === tradingAcct.id) {
+          html += tradingAccountCardHtml(a, sideQuotes, {
+            logged: tradingLogged, tracked: tradingTracked, mode: tradingMode,
+            display: tradingDisplay, lastDate: tradingLastDate, priced: tradingPriced,
+          });
+          return;
+        }
         const balance    = latestByAcct[a.id];
         const acctSnaps  = snapshots.filter(s => s.account_id === a.id);
         const lastSnap   = acctSnaps[acctSnaps.length - 1];
@@ -2025,6 +2058,13 @@ async function submitSnapshot(accountId) {
     const existing = await api('GET', 'investment_snapshots', `account_id=eq.${accountId}&user_id=eq.${currentUserId}&date=eq.${date}&select=id&order=created_at.desc`);
     if (existing[0]) await api('PATCH', 'investment_snapshots', `id=eq.${existing[0].id}`, { balance });
     else await api('POST', 'investment_snapshots', '', { account_id: accountId, user_id: currentUserId, date, balance, contributions: 0 });
+    const linkedId = ((_settings || {}).side_account_id) || (findTradingAccount(_accountsCache) || {}).id;
+    if (linkedId === accountId) {
+      try {
+        await loadSettings();
+        if ((_settings || {}).side_value) await saveSettings({ ..._settings, side_value: null });
+      } catch (_) {}
+    }
     closeModal(); showToast('Balance logged', 'success'); loadPortfolio(true);
   } catch (e) { showToast(e.message, 'error'); }
 }
@@ -2035,6 +2075,9 @@ async function deleteAccount(id) {
     await api('DELETE', 'investment_snapshots', `account_id=eq.${id}`);
     await api('DELETE', 'crypto_holdings',      `account_id=eq.${id}&user_id=eq.${currentUserId}`).catch(() => {});
     await api('DELETE', 'investment_accounts',  `id=eq.${id}`);
+    if ((_settings || {}).side_account_id === id) {
+      saveSettings({ ..._settings, side_account_id: null, side_value: null }).catch(() => {});
+    }
     showToast('Deleted', 'success'); loadPortfolio(true);
   } catch (e) { showToast(e.message, 'error'); }
 }
