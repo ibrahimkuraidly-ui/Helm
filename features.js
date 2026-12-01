@@ -88,7 +88,15 @@ function normalizeSettings(s) {
   Object.entries(s.trips || {}).forEach(([k, v]) => {
     if (v && typeof v === 'object') trips[k] = { on: !!v.on, date: /^\d{4}-\d{2}-\d{2}$/.test(v.date || '') ? v.date : DEFAULT_TRIP_DATE, name: String(v.name || 'Trip').slice(0, 40) };
   });
-  return { cards, rollover: { mode, goal_id: r.goal_id || null, splits }, trips };
+  const wd = parseInt(s.workout_days);
+  const wg = parseFloat(s.weight_goal);
+  return {
+    cards,
+    rollover: { mode, goal_id: r.goal_id || null, splits },
+    trips,
+    workout_days: wd >= 2 && wd <= 7 ? wd : 4,
+    weight_goal: wg > 0 ? wg : null,
+  };
 }
 
 async function loadSettings(force = false) {
@@ -184,8 +192,38 @@ async function openSettings() {
         <div class="settings-section-title">Recurring bills</div>
         <button class="btn btn-secondary" style="width:100%" onclick="openBillsManager()">Manage bills</button>
 
+        <div class="settings-section-title">Health</div>
+        <div class="settings-row">
+          <div style="display:flex;gap:8px">
+            <div class="field" style="flex:1;margin-bottom:0"><label>Workout days / week</label>
+              <input type="number" id="set-workout-days" min="2" max="7" step="1" inputmode="numeric" value="${s.workout_days}">
+            </div>
+            <div class="field" style="flex:1;margin-bottom:0"><label>Goal weight (lbs)</label>
+              <input type="number" id="set-weight-goal" min="50" max="500" step="0.1" inputmode="decimal" value="${s.weight_goal || ''}" placeholder="Optional">
+            </div>
+          </div>
+        </div>
+        <div class="hint-text">Your streak counts weeks where you hit this many workout days. Leave goal weight blank if you don't want a target line on the chart.</div>
+
+        <div class="settings-section-title">Stock quotes</div>
+        <div class="hint-text" style="margin-top:0">A free API key from twelvedata.com or finnhub.io, stored only on this device — never on your login. Needed for live AMZN, WMT and index prices.</div>
+        <div class="field"><label>Provider</label>
+          <select id="set-quotes-src">
+            <option value="twelvedata" ${quotesConfig().src !== 'finnhub' ? 'selected' : ''}>Twelve Data</option>
+            <option value="finnhub" ${quotesConfig().src === 'finnhub' ? 'selected' : ''}>Finnhub</option>
+          </select>
+        </div>
+        <div class="field"><label>API key</label>
+          <input type="password" id="set-quotes-key" placeholder="${quotesConfig().key ? 'Key saved on this device' : 'Paste key'}" autocomplete="off">
+        </div>
+        ${quotesConfig().key ? '<button type="button" class="btn btn-secondary btn-sm" style="margin-bottom:10px" onclick="clearQuotesKeyFromSettings()">Remove key from this device</button>' : ''}
+        <div class="field"><label>Watchlist</label>
+          <input type="text" id="set-watchlist" value="${escHtml(getWatchlist().join(', '))}" placeholder="AMZN, WMT, SPY, QQQ">
+        </div>
+        <div class="hint-text">Comma-separated tickers, up to 16.</div>
+
         <div class="settings-section-title">Backup</div>
-        <div class="hint-text" style="margin-top:0">Download everything in Helm — spending, budgets, goals, investments, workouts, water, grocery and settings.</div>
+        <div class="hint-text" style="margin-top:0">Download everything in Helm — spending, budgets, goals, investments, workouts and settings. Leftover water or grocery data, if any, is included too.</div>
         <div style="display:flex;gap:8px">
           <button class="btn btn-secondary" style="flex:1" id="bk-json" onclick="downloadBackup('json')">Download JSON</button>
           <button class="btn btn-secondary" style="flex:1" id="bk-csv" onclick="downloadBackup('csv')">Download CSV</button>
@@ -235,6 +273,12 @@ function readSettingsForm() {
     if (total > 100.001) throw new Error(`Split adds up to ${total}% — keep it at 100% or less`);
     next.rollover.splits = splits;
   }
+  const wd = parseInt(document.getElementById('set-workout-days')?.value);
+  if (!(wd >= 2 && wd <= 7)) throw new Error('Workout days must be between 2 and 7');
+  next.workout_days = wd;
+  const wgRaw = document.getElementById('set-weight-goal')?.value;
+  const wg = parseFloat(wgRaw);
+  next.weight_goal = wgRaw && wg > 0 ? wg : null;
   return next;
 }
 
@@ -245,9 +289,23 @@ async function submitSettings() {
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
   try {
     await saveSettings(next);
+    const qk = document.getElementById('set-quotes-key')?.value.trim();
+    const qs = document.getElementById('set-quotes-src')?.value || 'twelvedata';
+    if (qk) saveQuotesConfig(qk, qs);
+    else if (qs) {
+      const cur = quotesConfig();
+      if (cur.key) saveQuotesConfig(cur.key, qs);
+    }
+    const wlRaw = document.getElementById('set-watchlist')?.value || '';
+    const wl = wlRaw.split(/[\s,]+/).map(t => t.toUpperCase().replace(/[^A-Z0-9.-]/g, '')).filter(Boolean).slice(0, 16);
+    setWatchlist(wl.length ? wl : DEFAULT_WATCHLIST.slice());
+    _quotesCache = { at: 0, map: {} };
     closeModal();
     showToast('Settings saved', 'success');
     invalidateFinanceTabs();
+    delete _tabLastLoad['workout'];
+    delete _tabLastLoad['portfolio'];
+    delete _tabLastLoad['markets'];
     reloadActiveTab();
   } catch (e) {
     showToast(e.message, 'error');
@@ -921,4 +979,11 @@ async function downloadBackup(kind) {
     showToast(failed.length ? `Backup saved (${count} rows) — couldn't read: ${failed.join(', ')}` : `Backup ready — ${count} rows`, failed.length ? 'info' : 'success');
   } catch (e) { showToast(e.message, 'error'); }
   if (btn) { btn.disabled = false; btn.textContent = label; }
+}
+
+function clearQuotesKeyFromSettings() {
+  saveQuotesConfig('', quotesConfig().src);
+  _quotesCache = { at: 0, map: {} };
+  showToast('Key removed from this device', 'success');
+  openSettings();
 }
