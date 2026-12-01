@@ -94,19 +94,11 @@
     </button>
   </nav>
 
-  <!-- Health Tab Bar -->
-  <nav id="tab-bar-health" class="tab-bar" style="display:none">
+  <!-- Health tab bar kept in the DOM (hidden) so older scripts don't crash; Workout is the only health page. -->
+  <nav id="tab-bar-health" class="tab-bar" style="display:none" hidden>
     <button class="tab" data-tab="workout">
       <svg viewBox="0 0 24 24"><circle cx="7" cy="12" r="3"/><circle cx="17" cy="12" r="3"/><line x1="10" y1="12" x2="14" y2="12"/></svg>
       Workout
-    </button>
-    <button class="tab" data-tab="water">
-      <svg viewBox="0 0 24 24"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
-      Water
-    </button>
-    <button class="tab" data-tab="grocery">
-      <svg viewBox="0 0 24 24"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
-      Grocery
     </button>
   </nav>
 
@@ -120,8 +112,6 @@
     <div id="page-markets" class="page"><div id="markets-content"></div></div>
     <div id="page-picks" class="page"><div id="picks-content"></div></div>
     <div id="page-workout" class="page"><div id="workout-content"></div></div>
-    <div id="page-water" class="page"><div id="water-content"></div></div>
-    <div id="page-grocery" class="page"><div id="grocery-content"></div></div>
   </div>
 
   <!-- Modal + Toast -->
@@ -130,6 +120,7 @@
 
   <script src="app.js"></script>
   <script src="features.js"></script>
+  <script src="invest-health.js"></script>
   <script>
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js');

@@ -232,3 +232,10 @@ header { position: fixed; top: 0; left: 0; right: 0; height: var(--header-h); ba
 .trip-box { margin-top: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); }
 .trip-box .fulfill-item { flex-wrap: nowrap; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Bigger workout / health tap targets */
+.wk-tap { min-height: 44px; min-width: 44px; }
+.wk-tap.btn { padding: 10px 14px; }
+.wk-tap.btn-sm { padding: 10px 12px; font-size: 13px; }
+input.wk-tap, select.wk-tap { min-height: 44px; font-size: 16px; }
+.wk-day { min-width: 44px; }

@@ -13,8 +13,6 @@ let _privacyMode = false;
 let _workoutWeek = null;
 let _workoutDay = null;
 let _exerciseHistory = [];
-let _groceryCollapsed = {};
-let _waterCache = null;
 let _txnCache = [];
 let _incomeTxnCache = [];
 let _cardBalanceCache = null;
@@ -140,7 +138,7 @@ function showLogin() {
   document.getElementById('tab-bar-invest').style.display = 'none';
   document.getElementById('tab-bar-health').style.display = 'none';
   document.getElementById('content').style.display = 'none';
-  ['workout-fab','grocery-fab'].forEach(id => { const f = document.getElementById(id); if (f) f.style.display = 'none'; });
+  ['workout-fab'].forEach(id => { const f = document.getElementById(id); if (f) f.style.display = 'none'; });
 }
 
 function showApp() {
@@ -158,7 +156,7 @@ function showApp() {
   _currentApp = savedApp;
   document.getElementById('tab-bar-finance').style.display = savedApp === 'finance' ? '' : 'none';
   document.getElementById('tab-bar-invest').style.display = savedApp === 'invest' ? '' : 'none';
-  document.getElementById('tab-bar-health').style.display = savedApp === 'health' ? '' : 'none';
+  document.getElementById('tab-bar-health').style.display = 'none';
   // Force correct icon-only content (guards against stale cached HTML)
   document.getElementById('opt-finance').innerHTML = '$';
   document.getElementById('opt-invest').innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>`;
@@ -169,62 +167,19 @@ function showApp() {
   const savedTab = savedApp === 'invest'
     ? (localStorage.getItem('helm-invest-tab')  || 'portfolio')
     : savedApp === 'health'
-    ? (localStorage.getItem('helm-health-tab')  || 'workout')
+    ? 'workout'
     : (localStorage.getItem('helm-finance-tab') || 'dashboard');
   activateTab(savedTab);
-  setTimeout(checkWaterReminder, 1200);
   setTimeout(checkMonthRollover, 2500);
-  setTimeout(syncWeightLog, 3000);
+  setTimeout(migrateAndLoadWeight, 800);
 }
-
-async function checkWaterReminder() {
-  const TWO_HOURS = 2 * 60 * 60 * 1000;
-  const last = parseInt(localStorage.getItem('helm-water-reminder-last') || '0');
-  if (Date.now() - last < TWO_HOURS) return;
-
-  const now = new Date();
-  const hour = now.getHours() + now.getMinutes() / 60;
-  if (hour < 8 || hour >= 22) return; // outside active window
-
-  const expectedOz = ((hour - 8) / 14) * 64;
-
-  try {
-    let units = 0;
-    const today = now.toLocaleDateString('en-CA');
-    if (_waterCache && _waterCache.date === today) {
-      units = _waterCache.units;
-    } else {
-      const logs = await api('GET', 'water_logs', `user_id=eq.${currentUserId}&date=eq.${today}&select=glasses`);
-      units = logs[0] ? logs[0].glasses : 0;
-    }
-    const actualOz = units / 10;
-    if (actualOz >= expectedOz - 8) return; // within one glass of target
-
-    localStorage.setItem('helm-water-reminder-last', Date.now().toString());
-
-    const banner = document.createElement('div');
-    banner.id = 'water-reminder-banner';
-    banner.style.cssText = `position:fixed;top:64px;left:50%;transform:translateX(-50%);z-index:9999;background:#0ea5e9;color:#fff;padding:10px 18px;border-radius:12px;font-size:13px;font-weight:600;display:flex;align-items:center;gap:8px;box-shadow:0 4px 16px rgba(0,0,0,0.3);transition:opacity 0.5s;white-space:nowrap;pointer-events:none`;
-    banner.innerHTML = `💧 Drink some water — you're behind on today's goal`;
-    document.body.appendChild(banner);
-
-    setTimeout(() => {
-      banner.style.opacity = '0';
-      setTimeout(() => banner.remove(), 500);
-    }, 5000);
-  } catch(e) { /* silent fail */ }
-}
-
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && currentUserId) checkWaterReminder();
-});
 
 function toggleAppSwitcher() {
   document.getElementById('app-switcher').classList.toggle('hidden');
 }
 
 function switchApp(app) {
-  ['workout-fab','grocery-fab'].forEach(id => { const f = document.getElementById(id); if (f) f.style.display = 'none'; });
+  ['workout-fab'].forEach(id => { const f = document.getElementById(id); if (f) f.style.display = 'none'; });
   _currentApp = app;
   localStorage.setItem('helm-app', app);
   document.getElementById('app-switcher').classList.add('hidden');
@@ -233,7 +188,7 @@ function switchApp(app) {
   document.getElementById('opt-health').classList.toggle('active', app === 'health');
   document.getElementById('tab-bar-finance').style.display = app === 'finance' ? '' : 'none';
   document.getElementById('tab-bar-invest').style.display = app === 'invest' ? '' : 'none';
-  document.getElementById('tab-bar-health').style.display = app === 'health' ? '' : 'none';
+  document.getElementById('tab-bar-health').style.display = 'none';
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   if (app === 'finance') {
@@ -241,7 +196,7 @@ function switchApp(app) {
   } else if (app === 'invest') {
     activateTab(localStorage.getItem('helm-invest-tab') || 'portfolio');
   } else {
-    activateTab(localStorage.getItem('helm-health-tab') || 'workout');
+    activateTab('workout');
   }
 }
 
@@ -660,7 +615,7 @@ document.querySelectorAll('.tab[data-tab]').forEach(btn => {
     } else if (['portfolio','markets','picks'].includes(tab)) {
       localStorage.setItem('helm-invest-tab', tab);
     } else {
-      localStorage.setItem('helm-health-tab', tab);
+      localStorage.setItem('helm-health-tab', 'workout');
     }
   });
 });
@@ -688,8 +643,6 @@ function loadPage(tab) {
     case 'markets':      loadMarkets();      break;
     case 'picks':        loadPicks();        break;
     case 'workout':      loadWorkout();      break;
-    case 'water':        loadWater();        break;
-    case 'grocery':      loadGrocery();      break;
   }
 }
 
@@ -1648,7 +1601,7 @@ function openDeposit(id, current) {
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal">
         <div class="modal-title">Add to Savings</div>
-        <div class="field"><label>Current Balance: ${fmt(current)}</label></div>
+        <div class="field"><label>Current Balance: ${privVal(fmt(current))}</label></div>
         <div class="field"><label>Deposit Amount</label><input type="number" id="dep-amount" placeholder="0.00" step="0.01" min="0" inputmode="decimal"></div>
         <div class="modal-actions">
           <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -1674,7 +1627,7 @@ function openWithdraw(id, current) {
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal">
         <div class="modal-title">Withdraw from Savings</div>
-        <div class="field"><label>Current Balance: ${fmt(current)}</label></div>
+        <div class="field"><label>Current Balance: ${privVal(fmt(current))}</label></div>
         <div class="field"><label>Withdraw Amount</label><input type="number" id="wdr-amount" placeholder="0.00" step="0.01" min="0" inputmode="decimal"></div>
         <div class="modal-actions">
           <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -1834,6 +1787,8 @@ async function loadPortfolio(silent = false) {
       api('GET', 'crypto_holdings',      `user_id=eq.${currentUserId}&select=*`).catch(() => []),
       api('GET', 'savings_goals',        `user_id=eq.${currentUserId}&select=current_amount`).catch(() => []),
     ]);
+    _accountsCache = accounts;
+    await loadSideAccount().catch(() => {});
 
     // Build holdings map
     const holdingsByAcct = {};
@@ -1842,9 +1797,26 @@ async function loadPortfolio(silent = false) {
       holdingsByAcct[h.account_id].push(h);
     });
 
-    // Auto-update Crypto snapshots (once per day) — merge new snaps before calculating
-    const newSnaps = await autoUpdateCryptoSnapshots(accounts, snapshots, holdingsByAcct);
-    newSnaps.forEach(s => snapshots.push(s));
+    const livePrices = await fetchCryptoPriceMap(allHoldings.map(h => h.coin_symbol)).catch(() => ({}));
+    const sideQuotes = await fetchStockQuotes([
+      ..._sidePos.map(p => p.s), ..._sideOrd.map(o => o.s), ...getWatchlist()
+    ]).catch(() => ({}));
+
+    // Same-day snapshot upsert in place, including a $0 total if holdings were cleared
+    const todayStr = localToday();
+    for (const a of accounts) {
+      if (a.account_type !== 'Crypto') continue;
+      const live = holdingsLiveValue(holdingsByAcct[a.id] || [], livePrices);
+      if (live.missing) continue;
+      try {
+        await upsertTodaySnapshot(a.id, live.total);
+        let updated = false;
+        snapshots.forEach(sn => {
+          if (sn.account_id === a.id && sn.date === todayStr) { sn.balance = live.total; updated = true; }
+        });
+        if (!updated) snapshots.push({ account_id: a.id, date: todayStr, balance: live.total });
+      } catch (_) {}
+    }
 
     // Latest balance per account
     const latestByAcct = {};
@@ -1882,11 +1854,12 @@ async function loadPortfolio(silent = false) {
         <div class="nw-value" style="font-size:22px">${privVal(fmtS(total))}</div>
       </div>
       <div class="nw-banner" style="flex:1;margin-bottom:0" id="gold-card">
-        <div class="nw-label">Gold (oz)</div>
+        <div class="nw-label">Gold price · PAXG ≈ 1 oz</div>
         <div class="nw-value" id="gold-price" style="font-size:18px">—</div>
         <div style="font-size:11px;color:var(--muted);margin-top:2px" id="gold-change"></div>
       </div>
-    </div>`;
+    </div>
+    ${sideAccountCardHtml(sideQuotes)}`;
 
     if (chartDates.length > 1) {
       html += `<div class="card"><div class="card-title">Portfolio Value</div><div class="chart-wrap"><canvas id="invest-chart"></canvas></div></div>`;
@@ -1902,23 +1875,27 @@ async function loadPortfolio(silent = false) {
           : 'No data';
         const isCrypto   = a.account_type === 'Crypto';
         const holdings   = holdingsByAcct[a.id] || [];
+        const live = isCrypto ? holdingsLiveValue(holdings, livePrices) : null;
         const holdingsLine = isCrypto && holdings.length
-          ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">${holdings.map(h => parseFloat(h.amount) + ' ' + h.coin_symbol.toUpperCase()).join(' · ')}</div>`
+          ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">${holdings.map(h => (_privacyMode ? '••••' : parseFloat(h.amount)) + ' ' + escHtml(h.coin_symbol.toUpperCase())).join(' · ')}</div>`
           : '';
-        const escapedName = a.name.replace(/'/g, "\\'");
         const actionBtn  = isCrypto
-          ? `<button class="btn btn-sm btn-primary" onclick="openEditHoldings('${a.id}','${escapedName}')">Edit Holdings</button>`
-          : `<button class="btn btn-sm btn-primary" onclick="openLogBalance('${a.id}','${a.name}')">Log Balance</button>`;
+          ? `<button class="btn btn-sm btn-primary" onclick="openEditHoldings('${a.id}')">Edit Holdings</button>`
+          : `<button class="btn btn-sm btn-primary" onclick="openLogBalance('${a.id}')">Log Balance</button>`;
+        const displayBal = (isCrypto && live && !live.missing) ? live.total : balance;
+        const liveLine = (isCrypto && live && !live.missing)
+          ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">Live${live.change != null ? ` · <span style="color:${live.change>=0?'var(--green)':'var(--red)'}">${live.change>=0?'+':''}${privVal(fmt(live.change))} today</span>` : ''}</div>`
+          : `<div style="font-size:11px;color:var(--muted);margin-top:2px">Updated ${lastDate}</div>`;
         html += `<div class="card">
           <div style="display:flex;justify-content:space-between;align-items:flex-start">
             <div>
-              <div style="font-size:16px;font-weight:700">${a.name}</div>
-              <div style="font-size:12px;color:var(--muted);margin-top:2px">${a.institution ? a.institution + ' · ' : ''}${a.account_type}</div>
+              <div style="font-size:16px;font-weight:700">${escHtml(a.name)}</div>
+              <div style="font-size:12px;color:var(--muted);margin-top:2px">${a.institution ? escHtml(a.institution) + ' · ' : ''}${escHtml(a.account_type)}</div>
               ${holdingsLine}
-              <div style="font-size:11px;color:var(--muted);margin-top:2px">Updated ${lastDate}</div>
+              ${liveLine}
             </div>
             <div style="text-align:right">
-              <div style="font-size:22px;font-weight:800;color:var(--green)">${balance != null ? privVal(fmtS(balance)) : '—'}</div>
+              <div style="font-size:22px;font-weight:800;color:var(--green)">${displayBal != null ? privVal(fmtS(displayBal)) : '—'}</div>
               <div style="display:flex;gap:6px;margin-top:6px;justify-content:flex-end">
                 ${actionBtn}
                 <button class="btn btn-sm btn-danger" onclick="deleteAccount('${a.id}')">✕</button>
@@ -2012,7 +1989,8 @@ async function submitAccount() {
   if (!name) { showToast('Enter account name', 'error'); return; }
   try {
     const [acct] = await api('POST', 'investment_accounts', '', { user_id: currentUserId, name, institution, account_type });
-    if (balance > 0) {
+    const balRaw = document.getElementById('a-bal').value;
+    if (balRaw !== '' && !isNaN(balance) && balance >= 0) {
       await api('POST', 'investment_snapshots', '', {
         account_id: acct.id, user_id: currentUserId,
         date: localToday(), balance, contributions: balance
@@ -2022,7 +2000,8 @@ async function submitAccount() {
   } catch (e) { showToast(e.message, 'error'); }
 }
 
-function openLogBalance(accountId, accountName) {
+function openLogBalance(accountId) {
+  const accountName = escHtml((_accountsCache.find(a => a.id === accountId) || {}).name || 'Account');
   const today = localToday();
   document.getElementById('modal-root').innerHTML = `
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
@@ -2041,9 +2020,11 @@ function openLogBalance(accountId, accountName) {
 async function submitSnapshot(accountId) {
   const balance = parseFloat(document.getElementById('s-bal').value);
   const date    = document.getElementById('s-date').value;
-  if (!balance || !date) { showToast('Fill in balance and date', 'error'); return; }
+  if (document.getElementById('s-bal').value === '' || isNaN(balance) || balance < 0 || !date) { showToast('Fill in balance and date', 'error'); return; }
   try {
-    await api('POST', 'investment_snapshots', '', { account_id: accountId, user_id: currentUserId, date, balance, contributions: 0 });
+    const existing = await api('GET', 'investment_snapshots', `account_id=eq.${accountId}&user_id=eq.${currentUserId}&date=eq.${date}&select=id&order=created_at.desc`);
+    if (existing[0]) await api('PATCH', 'investment_snapshots', `id=eq.${existing[0].id}`, { balance });
+    else await api('POST', 'investment_snapshots', '', { account_id: accountId, user_id: currentUserId, date, balance, contributions: 0 });
     closeModal(); showToast('Balance logged', 'success'); loadPortfolio(true);
   } catch (e) { showToast(e.message, 'error'); }
 }
@@ -2102,12 +2083,13 @@ async function autoUpdateCryptoSnapshots(accounts, existingSnaps, holdingsByAcct
   } catch (_) { return []; }
 }
 
-function openEditHoldings(accountId, accountName) {
+function openEditHoldings(accountId) {
+  const accountName = escHtml((_accountsCache.find(a => a.id === accountId) || {}).name || 'Account');
   document.getElementById('modal-root').innerHTML = `
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal">
         <div class="modal-title">Crypto Holdings — ${accountName}</div>
-        <div style="font-size:12px;color:var(--muted);margin-bottom:14px">Balance auto-updates once daily using live prices.</div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:14px">Balance updates from live prices. Leave the list empty and save to clear holdings.</div>
         <div id="holdings-rows"></div>
         <button class="btn btn-secondary btn-sm" style="width:100%;margin-bottom:16px" onclick="addHoldingRow()">+ Add Coin</button>
         <div class="modal-actions">
@@ -2158,11 +2140,29 @@ async function saveHoldings(accountId) {
     if (!sym || !amt || amt <= 0) continue;
     holdings.push({ user_id: currentUserId, account_id: accountId, coin_symbol: sym, amount: amt });
   }
-  if (!holdings.length) { showToast('Add at least one coin', 'error'); return; }
   try {
-    await api('DELETE', 'crypto_holdings', `account_id=eq.${accountId}&user_id=eq.${currentUserId}`);
-    await api('POST',   'crypto_holdings', '', holdings);
-    // Delete today's snapshot so it recalculates with new holdings on next load
+    const existing = await api('GET', 'crypto_holdings', `account_id=eq.${accountId}&user_id=eq.${currentUserId}&select=id,coin_symbol`);
+    const bySym = {};
+    existing.forEach(r => {
+      const sym = (r.coin_symbol || '').toUpperCase();
+      (bySym[sym] = bySym[sym] || []).push(r);
+    });
+    const keepIds = new Set();
+    for (const h of holdings) {
+      const list = bySym[h.coin_symbol] || [];
+      const row = list.shift();
+      if (row) {
+        await api('PATCH', 'crypto_holdings', `id=eq.${row.id}`, { amount: h.amount, coin_symbol: h.coin_symbol });
+        keepIds.add(row.id);
+      } else {
+        const [created] = await api('POST', 'crypto_holdings', '', h);
+        if (created) keepIds.add(created.id);
+      }
+    }
+    // Only remove leftover rows after the new list is safely stored
+    for (const r of existing) {
+      if (!keepIds.has(r.id)) await api('DELETE', 'crypto_holdings', `id=eq.${r.id}`);
+    }
     const today = localToday();
     await api('DELETE', 'investment_snapshots', `account_id=eq.${accountId}&user_id=eq.${currentUserId}&date=eq.${today}`).catch(() => {});
     closeModal();
@@ -2271,10 +2271,13 @@ function fetchJSON(url, ms = 8000) {
     .catch(e => { clearTimeout(t); throw e; });
 }
 
-async function loadMarkets() {
+async function loadMarkets(silent = false) {
   hideFab();
   const el = document.getElementById('markets-content');
-  el.innerHTML = '<div class="loading-spinner"><div class="spinner"></div></div>';
+  if (!silent || !el.innerHTML.trim() || el.querySelector('.loading-spinner') || el.querySelector('.empty-state')) {
+    el.innerHTML = '<div class="loading-spinner"><div class="spinner"></div></div>';
+    silent = false;
+  }
   try {
     const cgIds = COINGECKO_COINS.map(c => c.cgId).join(',');
     const [cpTickersResult, fngResult, cpGlobalResult, cgResult] = await Promise.allSettled([
@@ -2292,12 +2295,15 @@ async function loadMarkets() {
     const fng      = fngResult.status      === 'fulfilled' ? fngResult.value?.data?.[0] : null;
     const cpGlobal = cpGlobalResult.status === 'fulfilled' ? cpGlobalResult.value : null;
 
+    const watch = getWatchlist();
+    const stockQuotes = await fetchStockQuotes(watch).catch(() => ({}));
     const updatedAt = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     let html = `<div class="page-header">
       <span class="section-title">Markets</span>
       <button class="btn btn-sm btn-secondary" onclick="loadMarkets()">↻ Refresh</button>
     </div>
-    <div style="font-size:11px;color:var(--muted);text-align:right;margin-bottom:8px">Updated ${updatedAt}</div>`;
+    <div style="font-size:11px;color:var(--muted);text-align:right;margin-bottom:8px" id="markets-updated">Updated ${updatedAt}</div>`;
+    html += quotesConfig().key ? stocksCardHtml(stockQuotes, watch) : stocksSetupHtml();
 
     // ── Market Overview (from CoinPaprika global) ──
     if (cpGlobal) {
@@ -2399,12 +2405,12 @@ async function loadMarkets() {
 
     el.innerHTML = html;
   } catch (e) {
-    el.innerHTML = `<div class="empty-state"><div class="empty-state-text">Error loading — tap refresh</div></div>`;
+    if (!silent) el.innerHTML = `<div class="empty-state"><div class="empty-state-text">Error loading — tap refresh</div></div>`;
   }
 
-  // Auto-refresh every 5 min — restart timer each call so only one runs at a time
+  // Auto-refresh every 5 min, quietly (no spinner) so a flaky connection isn't wiped
   clearTimeout(_marketsTimer);
-  _marketsTimer = setTimeout(loadMarkets, 300000);
+  _marketsTimer = setTimeout(() => loadMarkets(true), 300000);
 }
 
 // ─── Daily Picks ──────────────────────────────────────────────────────────────
@@ -2414,19 +2420,7 @@ const GROQ_PICKS_KEY = 'helm-picks-v1';
 async function loadPicks() {
   hideFab();
   const el = document.getElementById('picks-content');
-  let apiKey = localStorage.getItem('helm-groq-key');
-
-  // If not in localStorage, try pulling from Supabase user metadata
-  if (!apiKey) {
-    try {
-      const { data: { user } } = await sb.auth.getUser();
-      const cloudKey = user?.user_metadata?.groq_key;
-      if (cloudKey) {
-        localStorage.setItem('helm-groq-key', cloudKey);
-        apiKey = cloudKey;
-      }
-    } catch (_) {}
-  }
+  let apiKey = await resolveGroqKey();
 
   if (!apiKey) {
     el.innerHTML = `
@@ -2503,7 +2497,7 @@ async function fetchGroqPicks(apiKey) {
     }
     if (fng) lines.push(`Fear & Greed Index: ${fng.value} (${fng.value_classification})`);
     lines.push('');
-    lines.push('Live Prices (24h change):');
+    lines.push('Live crypto prices (24h change):');
     MARKET_CRYPTOS.forEach(c => {
       const t = tm[c.cpSym];
       if (!t) return;
@@ -2513,15 +2507,33 @@ async function fetchGroqPicks(apiKey) {
       const ps = p >= 1 ? '$' + p.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '$' + p.toFixed(4);
       lines.push(`  ${c.name} (${c.sym}): ${ps} (${ch >= 0 ? '+' : ''}${ch?.toFixed(2)}%)`);
     });
+    try {
+      const watch = getWatchlist();
+      const sq = await fetchStockQuotes(watch);
+      if (Object.keys(sq).length) {
+        lines.push('');
+        lines.push('Live stock prices:');
+        watch.forEach(sym => {
+          const q = sq[sym];
+          if (q) lines.push(`  ${sym}: ${fmt(q.price)}${q.changePct != null && !isNaN(q.changePct) ? ` (${q.changePct >= 0 ? '+' : ''}${q.changePct.toFixed(2)}%)` : ''}`);
+        });
+      }
+    } catch (_) {}
+    try {
+      const side = await sideAccountPromptContext();
+      if (side) { lines.push(''); lines.push(side); }
+    } catch (_) {}
     marketContext = lines.join('\n');
   } catch (_) {}
 
-  const prompt = `Today is ${today}. You are a sharp financial analyst giving daily investment suggestions.
+  const prompt = `Today is ${today}. You are a sharp financial analyst giving daily investment suggestions for Ibrahim's personal trading account.
 
-Here is today's live market data:
+Here is today's live market data and his account:
 ${marketContext || '(market data unavailable — use your general knowledge)'}
 
-Based on these market conditions, patterns, and your knowledge of macro trends, give exactly 3 investment suggestions for today. Cover a mix of asset types (crypto, stock, commodity/ETF) where relevant.
+Respect his rules strictly: 3–5% profit targets, about one third of the account per trade ($100–150 for penny stocks), and NEVER suggest a stop-loss. If something drops, he holds until it returns to at least what he paid. Staked SOL is separate — do not treat it as trading cash.
+
+Based on these market conditions, his open positions and orders, and your knowledge of macro trends, give exactly 3 investment suggestions for today. Cover a mix of asset types (crypto, stock, commodity/ETF) where relevant.
 
 Format each one exactly like this:
 
@@ -2589,16 +2601,14 @@ async function saveGroqKey() {
   const key = document.getElementById('groq-key-input')?.value.trim();
   if (!key) { showToast('Enter your API key', 'error'); return; }
   localStorage.setItem('helm-groq-key', key);
-  const { error } = await sb.auth.updateUser({ data: { groq_key: key } });
-  if (error) showToast('Saved locally (cloud sync failed: ' + error.message + ')', 'info');
-  else showToast('Key saved & synced to all devices ✓', 'success');
+  // Keep the key on this device only — strip any copy that was living on the login token
+  sb.auth.updateUser({ data: { groq_key: null } }).catch(() => {});
+  showToast('Key saved on this device', 'success');
   loadPicks();
 }
 
 function clearGroqKey() {
-  localStorage.removeItem('helm-groq-key');
-  localStorage.removeItem(GROQ_PICKS_KEY);
-  sb.auth.updateUser({ data: { groq_key: null } }).catch(() => {});
+  clearGroqKeyLocalAndCloud();
   loadPicks();
 }
 
@@ -2612,7 +2622,7 @@ function forceRefreshPicks() {
 const WK_COLORS = { weights: '#f97316', cardio: '#38bdf8', pushups: '#22c55e' };
 const WK_LABELS = { weights: 'Weights', cardio: 'Cardio', pushups: 'Bodyweight' };
 const WK_MUSCLE_GROUPS = ['Chest','Back','Shoulders','Biceps','Triceps','Legs','Core'];
-const WK_CARDIO_ACTIVITIES = ['Running','Walking','Jump Rope','Cycling','Rowing','Stair Climber','Elliptical','Swimming','HIIT','Battle Ropes','Box Jumps'];
+const WK_CARDIO_ACTIVITIES = ['Running','Walking','Hiking','Snowboarding','Jump Rope','Cycling','Rowing','Stair Climber','Elliptical','Swimming','HIIT','Battle Ropes','Box Jumps'];
 const WK_BW_ACTIVITIES = ['Push-up','Pull-up','Chin-up','Dip','Diamond Push-up','Pike Push-up','Plank','Side Plank','Sit-up','Crunch','Leg Raise','Hanging Leg Raise','Russian Twist','Burpee','Mountain Climber','Hollow Hold','Superman','Pistol Squat','Nordic Curl','Bear Crawl'];
 const WK_EXERCISES_BY_GROUP = {
   Chest:     ['Bench Press','Incline Bench Press','Decline Bench Press','Dumbbell Fly','Cable Fly','Pec Deck','Dumbbell Press','Incline Dumbbell Press','Chest Dip'],
@@ -2624,32 +2634,15 @@ const WK_EXERCISES_BY_GROUP = {
   Core:      ['Plank','Crunch','Sit-up','Leg Raise','Hanging Leg Raise','Russian Twist','Ab Wheel','Cable Crunch','Decline Sit-up','Hollow Hold'],
 };
 const WK_CARDIO_METS = {
-  'running': 9.8, 'walking': 3.5, 'jump rope': 12.3, 'cycling': 7.5,
+  'running': 9.8, 'walking': 3.5, 'hiking': 6, 'snowboarding': 6.3, 'jump rope': 12.3, 'cycling': 7.5,
   'rowing': 7, 'stair climber': 9, 'elliptical': 5.5, 'swimming': 7,
   'hiit': 10, 'battle ropes': 10, 'box jumps': 10
 };
 const WK_COMPOUND_KW = ['squat','deadlift','bench','row','pull-up','pullup','pull up','overhead press','ohp','hip thrust','lunge','leg press','clean','snatch','rdl'];
 
-// Merge this device's weight log with the one saved on the account, keep both in sync
-async function syncWeightLog() {
-  try {
-    const { data: { user } } = await sb.auth.getUser();
-    const cloud = user?.user_metadata?.weight_log || [];
-    const local = JSON.parse(localStorage.getItem('helm-weight-log') || '[]');
-    const byDate = {};
-    cloud.forEach(l => { byDate[l.date] = l; });
-    local.forEach(l => { byDate[l.date] = l; }); // this device wins on the same date
-    const merged = Object.values(byDate).sort((a, b) => a.date.localeCompare(b.date));
-    localStorage.setItem('helm-weight-log', JSON.stringify(merged));
-    if (JSON.stringify(merged) !== JSON.stringify(cloud)) {
-      await sb.auth.updateUser({ data: { weight_log: merged } });
-    }
-  } catch (_) {}
-}
-
 function wkGetWeightLbs() {
-  const logs = JSON.parse(localStorage.getItem('helm-weight-log') || '[]');
-  return logs.length ? logs[logs.length - 1].weight : 170;
+  const w = currentWeightLbs();
+  return w != null ? w : 170; // silent fallback for calorie math only — never shown as "his" weight
 }
 
 function wkGetWeightKg() { return wkGetWeightLbs() * 0.453592; }
@@ -2687,42 +2680,59 @@ function wkEstimateCalories(exData) {
 }
 
 function buildWeightCard() {
-  const logs = JSON.parse(localStorage.getItem('helm-weight-log') || '[]');
-  const currentLbs = wkGetWeightLbs();
+  const logs = _weightLog.slice();
+  const currentLbs = currentWeightLbs();
+  const goal = weightGoalLbs();
+  if (!logs.length) {
+    return `<div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <div>
+          <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600;margin-bottom:4px">Body Weight</div>
+          <div style="font-size:14px;color:var(--muted)">No weight logged yet</div>
+        </div>
+        <button class="btn btn-sm btn-secondary wk-tap" onclick="openLogWeightModal()">Log Weight</button>
+      </div>
+    </div>`;
+  }
   const firstLbs = logs.length > 1 ? logs[0].weight : currentLbs;
   const change = +(currentLbs - firstLbs).toFixed(1);
   const changeStr = change === 0 ? '' : (change > 0 ? '+' : '') + change + ' lbs';
   const changeColor = change < 0 ? 'var(--green)' : change > 0 ? 'var(--red)' : 'var(--muted)';
+  const goalLine = goal ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">Goal ${privVal(goal + ' lbs')} · ${currentLbs > goal ? privVal((currentLbs - goal).toFixed(1) + ' lbs over') : currentLbs < goal ? privVal((goal - currentLbs).toFixed(1) + ' lbs to go') : 'at goal'}</div>` : '';
+  const chartLogs = logs.slice(-90);
   const histRows = logs.slice(-5).reverse().map(l =>
-    `<div style="display:flex;justify-content:space-between;font-size:12px;padding:5px 0;border-bottom:1px solid var(--border)">
+    `<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:8px 0;border-bottom:1px solid var(--border)">
       <span style="color:var(--muted)">${fmtDate(l.date)}</span>
-      <span style="font-weight:600">${l.weight} lbs</span>
+      <span style="display:flex;align-items:center;gap:8px"><span style="font-weight:600">${privVal(l.weight + ' lbs')}</span>
+        <button class="btn btn-sm btn-danger wk-tap" style="padding:6px 10px" onclick="deleteWeightDay('${l.date}')" aria-label="Delete ${fmtDate(l.date)} weight">✕</button></span>
     </div>`
   ).join('');
   return `<div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:${histRows ? 12 : 0}px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
       <div>
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600;margin-bottom:4px">Body Weight</div>
         <div style="display:flex;align-items:baseline;gap:8px">
-          <span style="font-size:24px;font-weight:800">${currentLbs}</span>
+          <span style="font-size:24px;font-weight:800">${privVal(String(currentLbs))}</span>
           <span style="font-size:13px;color:var(--muted)">lbs</span>
-          ${changeStr ? `<span style="font-size:12px;color:${changeColor};font-weight:600">${changeStr}</span>` : ''}
+          ${changeStr && !_privacyMode ? `<span style="font-size:12px;color:${changeColor};font-weight:600">${changeStr}</span>` : ''}
         </div>
+        ${goalLine}
       </div>
-      <button class="btn btn-sm btn-secondary" onclick="openLogWeightModal()">Log Weight</button>
+      <button class="btn btn-sm btn-secondary wk-tap" onclick="openLogWeightModal()">Log Weight</button>
     </div>
+    ${chartLogs.length > 1 ? `<canvas id="weight-chart" width="320" height="90" style="width:100%;height:90px;display:block;margin:8px 0"></canvas>` : ''}
     ${histRows}
   </div>`;
 }
 
 function openLogWeightModal() {
   const today = new Date().toLocaleDateString('en-CA');
-  const cur = wkGetWeightLbs();
+  const cur = currentWeightLbs();
   document.getElementById('modal-root').innerHTML = `
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal">
         <div class="modal-title">Log Weight</div>
-        <div class="field"><label>Weight (lbs)</label><input type="number" id="wl-weight" value="${cur}" step="0.1" min="50" max="500" inputmode="decimal"></div>
+        <div class="field"><label>Weight (lbs)</label><input type="number" id="wl-weight" value="${cur != null ? cur : ''}" placeholder="e.g. 185" step="0.1" min="50" max="500" inputmode="decimal"></div>
         <div class="field"><label>Date</label><input type="date" id="wl-date" value="${today}"></div>
         <div class="modal-actions">
           <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
@@ -2732,18 +2742,16 @@ function openLogWeightModal() {
     </div>`;
 }
 
-function saveWeightLog() {
+async function saveWeightLog() {
   const weight = parseFloat(document.getElementById('wl-weight').value);
   const date = document.getElementById('wl-date').value;
   if (!weight || !date) { showToast('Enter weight and date', 'error'); return; }
-  const logs = JSON.parse(localStorage.getItem('helm-weight-log') || '[]');
-  const idx = logs.findIndex(l => l.date === date);
-  if (idx >= 0) { logs[idx].weight = weight; } else { logs.push({ date, weight }); logs.sort((a, b) => a.date.localeCompare(b.date)); }
-  localStorage.setItem('helm-weight-log', JSON.stringify(logs));
-  sb.auth.updateUser({ data: { weight_log: logs } }).catch(() => {});
-  closeModal();
-  showToast('Weight logged', 'success');
-  loadWorkout(true);
+  try {
+    await upsertWeight(date, weight);
+    closeModal();
+    showToast('Weight logged', 'success');
+    loadWorkout(true);
+  } catch (e) { showToast(e.message, 'error'); }
 }
 
 let _workoutAnalysis = false;
@@ -2815,8 +2823,6 @@ async function openWorkoutDayAndLog(dateStr) {
 
 async function loadWorkout(silent = false) {
   hideFab();
-  const gFab = document.getElementById('grocery-fab');
-  if (gFab) gFab.style.display = 'none';
   if (!_workoutWeek) _workoutWeek = getWeekMonday(new Date());
   const el = document.getElementById('workout-content');
   if (!silent) el.innerHTML = '<div class="loading-spinner"><div class="spinner"></div></div>';
@@ -2827,6 +2833,7 @@ async function loadWorkout(silent = false) {
     const dateStr = _workoutDay;
     try {
       const workouts = await api('GET', 'workouts', `user_id=eq.${currentUserId}&date=eq.${dateStr}&order=created_at.asc&select=*`);
+      _dayWorkoutsCache = workouts;
       const dateObj = new Date(dateStr + 'T12:00:00');
       const dayLabel = dateObj.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
       const TRASH_ICO = `<svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>`;
@@ -2859,13 +2866,13 @@ async function loadWorkout(silent = false) {
               ).join('');
               return `<div style="margin-bottom:10px"><div style="font-size:14px;font-weight:700;margin-bottom:6px">${ex.name}</div><div style="display:flex;flex-wrap:wrap;gap:5px">${chips}</div></div>`;
             }).join('');
-            inner += `<div style="display:flex;justify-content:flex-end;margin-top:4px"><button onclick="deleteWorkout('${w.id}')" style="background:none;border:none;color:var(--muted);cursor:pointer;padding:4px;display:flex;line-height:1">${TRASH_ICO}</button></div>`;
+            inner += `<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px"><button class="btn btn-sm btn-secondary wk-tap" onclick="editWorkout('${w.id}')">Edit</button><button class="btn btn-sm btn-danger wk-tap" onclick="deleteWorkout('${w.id}')" aria-label="Delete workout">${TRASH_ICO}</button></div>`;
           });
         } else if (type === 'cardio') {
           wList.forEach((w, idx) => {
             const data = w.exercises || {};
             if (idx > 0) inner += `<div style="border-top:1px solid var(--border);margin:12px 0"></div>`;
-            inner += `<div style="display:flex;justify-content:space-between;align-items:center"><div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:16px;font-weight:700">${data.activity}</span><span style="font-size:13px;color:var(--muted)">${data.duration} ${data.unit==='reps'?'reps':'min'}</span></div><button onclick="deleteWorkout('${w.id}')" style="background:none;border:none;color:var(--muted);cursor:pointer;padding:4px;display:flex;line-height:1">${TRASH_ICO}</button></div>`;
+            inner += `<div style="display:flex;justify-content:space-between;align-items:center"><div style="display:flex;align-items:baseline;gap:8px;min-width:0"><span style="font-size:16px;font-weight:700">${escHtml(data.activity)}</span><span style="font-size:13px;color:var(--muted)">${data.duration} ${data.unit==='reps'?'reps':'min'}</span></div><div style="display:flex;gap:8px;flex-shrink:0"><button class="btn btn-sm btn-secondary wk-tap" onclick="editWorkout('${w.id}')">Edit</button><button class="btn btn-sm btn-danger wk-tap" onclick="deleteWorkout('${w.id}')" aria-label="Delete workout">${TRASH_ICO}</button></div></div>`;
           });
         } else if (type === 'pushups') {
           wList.forEach((w, idx) => {
@@ -2879,7 +2886,7 @@ async function loadWorkout(silent = false) {
             } else {
               exBody = `<span style="font-size:16px;font-weight:700">${data.count}</span><span style="font-size:13px;color:var(--muted);margin-left:6px">push-ups</span>`;
             }
-            inner += `${exBody}<div style="display:flex;justify-content:flex-end;margin-top:4px"><button onclick="deleteWorkout('${w.id}')" style="background:none;border:none;color:var(--muted);cursor:pointer;padding:4px;display:flex;line-height:1">${TRASH_ICO}</button></div>`;
+            inner += `${exBody}<div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px"><button class="btn btn-sm btn-secondary wk-tap" onclick="editWorkout('${w.id}')">Edit</button><button class="btn btn-sm btn-danger wk-tap" onclick="deleteWorkout('${w.id}')" aria-label="Delete workout">${TRASH_ICO}</button></div>`;
           });
         }
         cards += `<div class="card" style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:${inner?12:0}px"><span style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;color:${color};background:${color}22;padding:3px 10px;border-radius:10px">${label}</span>${cardCals > 0 ? `<span style="font-size:11px;color:var(--orange);font-weight:600">🔥 ~${cardCals} cal</span>` : ''}</div>${inner}</div>`;
@@ -2913,6 +2920,7 @@ async function loadWorkout(silent = false) {
 
   // ── Week view ──
   try {
+    await migrateAndLoadWeight().catch(() => {});
     const mon = new Date(_workoutWeek);
     const sun = new Date(mon); sun.setDate(sun.getDate() + 6);
     const monStr = mon.toLocaleDateString('en-CA');
@@ -2930,23 +2938,33 @@ async function loadWorkout(silent = false) {
       byDate[w.date].push(w);
     });
 
-    // Streak: weekly rule — max 1 rest day per week, counts in weeks
+    // Streak: weeks in a row meeting the weekly target (default 4 days, editable in Settings)
+    await loadSettings().catch(() => {});
+    const targetDays = workoutTargetDays();
     const dateSet = new Set(streakRows.map(w => w.date));
     let streak = 0;
+    let daysThisWeek = 0;
     const todayDate = new Date();
     let wMon = getWeekMonday(new Date(todayDate));
     for (let i = 0; i < 52; i++) {
       const wSun = new Date(wMon); wSun.setDate(wSun.getDate() + 6);
       const endDate = i === 0 ? todayDate : wSun;
-      let missed = 0, worked = false;
+      let daysWorked = 0;
       const d = new Date(wMon);
       while (d <= endDate) {
-        dateSet.has(d.toLocaleDateString('en-CA')) ? (worked = true) : missed++;
+        if (dateSet.has(d.toLocaleDateString('en-CA'))) daysWorked++;
         d.setDate(d.getDate() + 1);
       }
-      if (i === 0 && !worked) { wMon.setDate(wMon.getDate() - 7); continue; }
-      if (!worked || missed >= 2) break;
-      streak++;
+      if (i === 0) {
+        daysThisWeek = daysWorked;
+        if (daysWorked >= targetDays) streak++;
+        // In-progress week (not yet at target, but some workouts) does not break the streak
+        wMon.setDate(wMon.getDate() - 7);
+        continue;
+      }
+      if (daysWorked === 0) { wMon.setDate(wMon.getDate() - 7); continue; } // empty week skipped
+      if (daysWorked >= targetDays) streak++;
+      else break;
       wMon.setDate(wMon.getDate() - 7);
     }
 
@@ -2998,12 +3016,12 @@ async function loadWorkout(silent = false) {
       const hasWorkout = types.length > 0;
       const bg = wkCircleBg(types);
       const border = isToday ? 'var(--accent)' : (hasWorkout ? 'transparent' : 'var(--border)');
-      dayCircles += `<div onclick="openWorkoutDay('${dStr}')" style="display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer;-webkit-tap-highlight-color:transparent">
-        <div style="font-size:10px;color:var(--muted);font-weight:600">${dayLetters[i]}</div>
-        <div style="width:36px;height:36px;border-radius:50%;background:${bg};border:2px solid ${border};display:flex;align-items:center;justify-content:center;box-shadow:${hasWorkout?'0 0 8px rgba(255,255,255,0.15)':'none'}">
-          ${hasWorkout?`<svg viewBox="0 0 24 24" width="16" height="16" stroke="#fff" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`:(isToday?`<div style="width:6px;height:6px;border-radius:50%;background:var(--accent)"></div>`:'')}
+      dayCircles += `<div onclick="openWorkoutDay('${dStr}')" class="wk-day" style="display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer;-webkit-tap-highlight-color:transparent;padding:4px 0">
+        <div style="font-size:11px;color:var(--muted);font-weight:600">${dayLetters[i]}</div>
+        <div style="width:44px;height:44px;border-radius:50%;background:${bg};border:2px solid ${border};display:flex;align-items:center;justify-content:center;box-shadow:${hasWorkout?'0 0 8px rgba(255,255,255,0.15)':'none'}">
+          ${hasWorkout?`<svg viewBox="0 0 24 24" width="18" height="18" stroke="#fff" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`:(isToday?`<div style="width:8px;height:8px;border-radius:50%;background:var(--accent)"></div>`:'')}
         </div>
-        <div style="font-size:10px;color:${isToday?'var(--accent)':'var(--muted)'}">${d.getDate()}</div>
+        <div style="font-size:11px;color:${isToday?'var(--accent)':'var(--muted)'}">${d.getDate()}</div>
       </div>`;
     }
 
@@ -3101,7 +3119,7 @@ async function loadWorkout(silent = false) {
             </div>
             <span style="font-size:12px;color:var(--muted)">${daysText}</span>
           </div>
-          <div style="font-size:12px;color:var(--muted)">Running · Cycling · Jump Rope · HIIT</div>
+          <div style="font-size:12px;color:var(--muted)">Running · Hiking · Snowboarding · Cycling · Jump Rope · HIIT</div>
         </div>`;
       } else {
         const c = WK_COLORS.pushups;
@@ -3138,7 +3156,7 @@ async function loadWorkout(silent = false) {
         <div class="stat-card">
           <div class="stat-label">Streak</div>
           <div class="stat-value" style="color:var(--orange)">${streak > 0 ? '🔥 ' + streak : '—'}</div>
-          <div style="font-size:10px;color:var(--muted);margin-top:2px">${streak === 1 ? 'week' : 'weeks'}</div>
+          <div style="font-size:10px;color:var(--muted);margin-top:2px">${daysThisWeek} / ${targetDays} days${streak ? (streak === 1 ? ' · 1 wk' : ' · ' + streak + ' wks') : ''}</div>
         </div>
         <div class="stat-card">
           <div class="stat-label">Sets</div>
@@ -3173,6 +3191,8 @@ async function loadWorkout(silent = false) {
     if (!fab) { fab = document.createElement('button'); fab.id = 'workout-fab'; fab.className = 'fab'; fab.innerHTML = '+'; document.body.appendChild(fab); }
     fab.onclick = () => openWorkoutDayAndLog(today);
     fab.style.display = '';
+    const wcanvas = document.getElementById('weight-chart');
+    if (wcanvas) drawWeightChart(wcanvas, _weightLog.slice(-90));
     _tabLastLoad['workout'] = Date.now();
   } catch(e) {
     el.innerHTML = `<div class="empty-state"><div class="empty-state-text">Error loading</div></div>`;
@@ -3423,13 +3443,19 @@ function wkToggleList(btn, type) {
   picklist.style.display = '';
 }
 
-async function openWorkoutModal(date) {
+function editWorkout(id) {
+  const w = _dayWorkoutsCache.find(x => x.id === id);
+  if (!w) { showToast('Workout not found', 'error'); return; }
+  openWorkoutModal(w.date, w);
+}
+
+async function openWorkoutModal(date, existing = null) {
   const dateObj = new Date(date+'T12:00:00');
   const dateLabel = dateObj.toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'});
   document.getElementById('modal-root').innerHTML = `
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal">
-        <div class="modal-title">Log Workout</div>
+        <div class="modal-title">${existing ? 'Edit Workout' : 'Log Workout'}</div>
         <div style="font-size:13px;color:var(--muted);margin:-12px 0 16px">${dateLabel}</div>
         <div class="field">
           <label>Type</label>
@@ -3458,14 +3484,68 @@ async function openWorkoutModal(date) {
         </div>
         <input type="hidden" id="wk-date" value="${date}">
         <input type="hidden" id="wk-type" value="weights">
+        <input type="hidden" id="wk-edit-id" value="${existing ? existing.id : ''}">
+        <div style="display:flex;gap:8px;margin-bottom:10px">
+          ${existing ? '' : '<button type="button" class="btn btn-secondary wk-tap" style="flex:1" onclick="copyLastWorkout()">Copy last workout</button>'}
+          <button type="button" class="btn btn-secondary wk-tap" style="flex:1" onclick="showRestTimer(90)">Rest 1:30</button>
+        </div>
         <div class="modal-actions">
-          <button class="btn btn-secondary" onclick="closeModal()">Finish</button>
-          <button class="btn btn-primary" onclick="saveWorkout()">+ Exercise</button>
+          <button class="btn btn-secondary wk-tap" onclick="closeModal()">Finish</button>
+          <button class="btn btn-primary wk-tap" onclick="saveWorkout()">${existing ? 'Save' : '+ Exercise'}</button>
         </div>
       </div>
     </div>`;
   try { await fetchExerciseHistory(); } catch(e) {}
-  addWorkoutExercise();
+  if (existing) fillWorkoutForm(existing);
+  else addWorkoutExercise();
+}
+
+function fillWorkoutForm(w) {
+  const data = w.exercises || {};
+  const type = data.type || 'weights';
+  selectWorkoutType(type);
+  if (type === 'weights') {
+    document.getElementById('wk-exercises').innerHTML = '';
+    (data.exercises || []).forEach(ex => {
+      addWorkoutExercise();
+      const el = document.getElementById('wk-exercises').lastElementChild;
+      el.querySelector('.wk-name').value = ex.name || '';
+      const setsDiv = el.querySelector('.wk-sets');
+      setsDiv.innerHTML = '';
+      (ex.sets || []).forEach(st => {
+        addWorkoutSet(el.querySelector('.wk-add-set'));
+        const row = setsDiv.lastElementChild;
+        row.querySelector('.wk-reps').value = st.reps || '';
+        row.querySelector('.wk-weight').value = st.weight || '';
+      });
+      if (!(ex.sets || []).length) addWorkoutSet(el.querySelector('.wk-add-set'));
+    });
+    if (!(data.exercises || []).length) addWorkoutExercise();
+  } else if (type === 'cardio') {
+    document.getElementById('wk-cardio-activity').value = data.activity || '';
+    document.getElementById('wk-cardio-duration').value = data.duration || '';
+    if (data.unit) document.getElementById('wk-cardio-unit').value = data.unit;
+  } else {
+    document.getElementById('wk-bw-exercises').innerHTML = '';
+    (data.exercises || []).forEach(ex => {
+      addBodyweightExercise();
+      const el = document.getElementById('wk-bw-exercises').lastElementChild;
+      el.querySelector('.wk-bw-name').value = ex.name || '';
+      el.querySelector('.wk-bw-amount').value = ex.amount || '';
+      if (ex.unit) el.querySelector('.wk-bw-unit').value = ex.unit;
+    });
+    if (!(data.exercises || []).length) addBodyweightExercise();
+  }
+}
+
+async function copyLastWorkout() {
+  try {
+    const rows = await api('GET', 'workouts', `user_id=eq.${currentUserId}&order=date.desc,created_at.desc&limit=1&select=*`);
+    if (!rows[0]) { showToast('No previous workout to copy', 'info'); return; }
+    document.getElementById('wk-edit-id').value = '';
+    fillWorkoutForm(rows[0]);
+    showToast('Copied ' + (rows[0].exercises && rows[0].exercises.type ? (WK_LABELS[rows[0].exercises.type] || 'last workout') : 'last workout'), 'success');
+  } catch (e) { showToast(e.message, 'error'); }
 }
 
 function selectWorkoutType(type) {
@@ -3500,9 +3580,12 @@ function addWorkoutExercise() {
     </div>
     <div class="wk-picklist" style="display:none"></div>
     <div class="wk-sets"></div>
-    <button class="btn btn-secondary btn-sm" style="margin-top:6px" onclick="addWorkoutSet(this)">+ Add Set</button>`;
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <button class="btn btn-secondary wk-tap wk-add-set" style="flex:1" onclick="addWorkoutSet(this)">+ Add Set</button>
+      <button class="btn btn-secondary wk-tap" style="flex:1" onclick="showRestTimer(90)">Rest 1:30</button>
+    </div>`;
   container.appendChild(div);
-  addWorkoutSet(div.querySelector('.btn-sm'));
+  addWorkoutSet(div.querySelector('.wk-add-set'));
 
   const nameInput = div.querySelector('.wk-name');
   initExerciseAutocomplete(
@@ -3528,13 +3611,13 @@ function addWorkoutExercise() {
 }
 
 function addWorkoutSet(btn) {
-  const setsDiv = btn.previousElementSibling;
+  const setsDiv = btn.closest('.wk-exercise').querySelector('.wk-sets');
   const div = document.createElement('div');
   div.style.cssText = 'display:grid;grid-template-columns:1fr 1fr auto;gap:8px;margin-bottom:8px;align-items:end;';
   div.innerHTML = `
-    <div class="field" style="margin:0"><label>Reps</label><input type="number" class="wk-reps" placeholder="10" min="1"></div>
-    <div class="field" style="margin:0"><label>Weight (lb)</label><input type="number" class="wk-weight" placeholder="135" min="0"></div>
-    <button style="background:none;border:none;color:var(--red);cursor:pointer;font-size:22px;padding-bottom:10px" onclick="this.parentElement.remove()">×</button>`;
+    <div class="field" style="margin:0"><label>Reps</label><input type="number" class="wk-reps wk-tap" placeholder="10" min="1" inputmode="numeric"></div>
+    <div class="field" style="margin:0"><label>Weight (lb)</label><input type="number" class="wk-weight wk-tap" placeholder="135" min="0" inputmode="decimal"></div>
+    <button class="wk-tap" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:28px;padding:8px" onclick="this.parentElement.remove()" aria-label="Remove set">×</button>`;
   setsDiv.appendChild(div);
 }
 
@@ -3646,7 +3729,15 @@ async function saveWorkout() {
   }
   _savingWorkout = true;
   setTimeout(() => { _savingWorkout = false; }, 1500);
+  const editId = document.getElementById('wk-edit-id')?.value;
   try {
+    if (editId) {
+      await api('PATCH', 'workouts', `id=eq.${editId}`, { date, exercises });
+      showToast('Updated', 'success');
+      closeModal();
+      loadWorkout(true);
+      return;
+    }
     await api('POST', 'workouts', '', { user_id: currentUserId, date, exercises });
     showToast('Saved!', 'success');
     loadWorkout(true);
@@ -3667,7 +3758,6 @@ async function saveWorkout() {
         }
       });
       prs.forEach(pr => showToast(`🏆 New PR: ${pr.name} — ${pr.weight} lb!`, 'success'));
-      showRestTimer(90);
       document.getElementById('wk-exercises').innerHTML = '';
       addWorkoutExercise();
     } else if (type === 'cardio') {
@@ -3844,645 +3934,6 @@ async function _loadWorkoutAnalysisPage(el) {
     fab.style.display = '';
   } catch(e) {
     el.innerHTML = `<div class="empty-state"><div class="empty-state-text">Error loading analysis</div></div>`;
-    showToast(e.message, 'error');
-  }
-}
-
-// ─── Health: Water ────────────────────────────────────────────────────────────
-
-async function loadWater(silent = false) {
-  hideFab();
-  const wFab = document.getElementById('workout-fab');
-  if (wFab) wFab.style.display = 'none';
-  const gFab = document.getElementById('grocery-fab');
-  if (gFab) gFab.style.display = 'none';
-  const el = document.getElementById('water-content');
-  if (!silent) el.innerHTML = '<div class="loading-spinner"><div class="spinner"></div></div>';
-  // Units stored as tenths-of-oz integers: glass=80 (8oz), bottle=169 (16.9oz), goal=640 (64oz)
-  const GLASS = 80, BOTTLE = 169, GOAL = 640;
-  try {
-    const today = new Date().toLocaleDateString('en-CA');
-    const logs = await api('GET', 'water_logs', `user_id=eq.${currentUserId}&date=eq.${today}&select=*`);
-    const units = logs[0] ? logs[0].glasses : 0;
-    _waterCache = { id: logs[0] ? logs[0].id : null, units, date: today };
-    const oz = (units / 10).toFixed(1);
-    const fill = Math.min(100, Math.round((units / GOAL) * 100));
-    const fillColor = fill >= 100 ? 'var(--green)' : '#38bdf8';
-    el.innerHTML = `
-      <div style="padding:20px 16px">
-        <div style="text-align:center;padding:20px 0 24px">
-          <div id="water-oz" style="font-size:64px;font-weight:800;color:#38bdf8;line-height:1">${oz}</div>
-          <div style="font-size:15px;color:var(--muted);margin:6px 0 16px">of 64 oz today</div>
-          <div class="progress-bar" style="max-width:280px;margin:0 auto 6px">
-            <div id="water-prog-fill" class="progress-fill" style="width:${fill}%;background:${fillColor}"></div>
-          </div>
-          <div id="water-prog-pct" style="font-size:11px;color:var(--muted)">${fill}% of daily goal</div>
-        </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
-          <div class="card" style="text-align:center;padding:18px 12px">
-            <div style="font-size:32px;margin-bottom:6px">🥛</div>
-            <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:2px">Glass</div>
-            <div style="font-size:12px;color:var(--muted);margin-bottom:14px">8 oz</div>
-            <div style="display:flex;gap:8px;justify-content:center">
-              <button id="water-minus-glass" class="btn btn-secondary btn-sm" onclick="updateWater(-${GLASS})" ${units < GLASS ? 'disabled style="opacity:0.4"' : ''}>−</button>
-              <button class="btn btn-primary btn-sm" onclick="updateWater(${GLASS})">+ Add</button>
-            </div>
-          </div>
-          <div class="card" style="text-align:center;padding:18px 12px">
-            <div style="font-size:32px;margin-bottom:6px">🍶</div>
-            <div style="font-size:14px;font-weight:600;color:var(--text);margin-bottom:2px">Bottle</div>
-            <div style="font-size:12px;color:var(--muted);margin-bottom:14px">16.9 oz</div>
-            <div style="display:flex;gap:8px;justify-content:center">
-              <button id="water-minus-bottle" class="btn btn-secondary btn-sm" onclick="updateWater(-${BOTTLE})" ${units < BOTTLE ? 'disabled style="opacity:0.4"' : ''}>−</button>
-              <button class="btn btn-primary btn-sm" onclick="updateWater(${BOTTLE})">+ Add</button>
-            </div>
-          </div>
-        </div>
-      </div>`;
-    _tabLastLoad['water'] = Date.now();
-  } catch(e) {
-    el.innerHTML = `<div class="empty-state"><div class="empty-state-text">Error loading</div></div>`;
-    showToast(e.message, 'error');
-  }
-}
-
-function _applyWaterUnits(units) {
-  const GLASS = 80, BOTTLE = 169, GOAL = 640;
-  const oz = (units / 10).toFixed(1);
-  const fill = Math.min(100, Math.round((units / GOAL) * 100));
-  const fillColor = fill >= 100 ? 'var(--green)' : '#38bdf8';
-  const ozEl = document.getElementById('water-oz');
-  const fillEl = document.getElementById('water-prog-fill');
-  const pctEl = document.getElementById('water-prog-pct');
-  const minGlass = document.getElementById('water-minus-glass');
-  const minBottle = document.getElementById('water-minus-bottle');
-  if (ozEl) ozEl.textContent = oz;
-  if (fillEl) { fillEl.style.width = fill + '%'; fillEl.style.background = fillColor; }
-  if (pctEl) pctEl.textContent = fill + '% of daily goal';
-  if (minGlass) { minGlass.disabled = units < GLASS; minGlass.style.opacity = units < GLASS ? '0.4' : ''; }
-  if (minBottle) { minBottle.disabled = units < BOTTLE; minBottle.style.opacity = units < BOTTLE ? '0.4' : ''; }
-}
-
-async function updateWater(delta) {
-  if (!_waterCache) { await loadWater(); return; }
-  const prevUnits = _waterCache.units;
-  const newUnits = Math.max(0, prevUnits + delta);
-  _waterCache.units = newUnits;
-  _applyWaterUnits(newUnits);
-  try {
-    const today = new Date().toLocaleDateString('en-CA');
-    if (!_waterCache.id && _waterCache.creating) await _waterCache.creating.catch(() => {});
-    if (_waterCache.id) {
-      await api('PATCH', 'water_logs', `id=eq.${_waterCache.id}`, { glasses: _waterCache.units });
-    } else {
-      _waterCache.creating = api('POST', 'water_logs', '', { user_id: currentUserId, date: today, glasses: newUnits });
-      const created = await _waterCache.creating;
-      _waterCache.creating = null;
-      if (created && created[0]) _waterCache.id = created[0].id;
-      if (_waterCache.id && _waterCache.units !== newUnits) {
-        await api('PATCH', 'water_logs', `id=eq.${_waterCache.id}`, { glasses: _waterCache.units });
-      }
-    }
-  } catch(e) {
-    _waterCache.units = prevUnits;
-    _applyWaterUnits(prevUnits);
-    showToast(e.message, 'error');
-  }
-}
-
-// ─── Health: Grocery ─────────────────────────────────────────────────────────
-
-function detectGroceryCategory(name) {
-  const n = name.toLowerCase();
-  if (['chicken','beef','ground','steak','pork','lamb','turkey','egg','eggs','salmon','tuna','shrimp','fish','tilapia','cod','sardine','crab','bacon','sausage','hot dog','meat','tofu','tempeh','lentil','bean','chickpea','edamame','protein'].some(k => n.includes(k))) return 'Protein';
-  if (['spinach','kale','broccoli','cauliflower','carrot','tomato','cucumber','lettuce','celery','onion','garlic','pepper','zucchini','eggplant','asparagus','sweet potato','potato','beet','cabbage','brussels','arugula','mushroom','leek','scallion','bok choy','vegetable','veggie','greens','salad','corn','peas','artichoke','radish'].some(k => n.includes(k))) return 'Vegetables';
-  if (['apple','banana','orange','grape','strawberry','blueberry','raspberry','mango','pineapple','watermelon','peach','pear','cherry','kiwi','lemon','lime','avocado','pomegranate','melon','papaya','fruit','berries','fig','date'].some(k => n.includes(k))) return 'Fruits';
-  if (['rice','oats','oatmeal','quinoa','bread','pasta','tortilla','cereal','granola','wheat','barley','buckwheat','farro','noodle','bagel','pita','wrap','cracker','grain','baguette','roll','loaf','flour tortilla','corn tortilla'].some(k => n.includes(k))) return 'Grains & Bread';
-  if (['milk','cheese','yogurt','butter','cream','mozzarella','cheddar','parmesan','feta','ricotta','sour cream','kefir','ghee','brie','gouda','cream cheese','cottage','dairy'].some(k => n.includes(k))) return 'Dairy';
-  if (['olive oil','vegetable oil','coconut oil','avocado oil','almond','walnut','cashew','peanut butter','almond butter','nut butter','chia','flax','sesame','tahini','sunflower seed','pumpkin seed','hemp','nuts'].some(k => n.includes(k))) return 'Fats & Nuts';
-  if (['frozen','ice cream'].some(k => n.includes(k))) return 'Frozen';
-  if (['juice','soda','coffee','tea','energy drink','sports drink','coconut water','lemonade'].some(k => n.includes(k))) return 'Beverages';
-  if (['broth','stock','sauce','paste','vinegar','honey','sugar','salt','ketchup','mustard','mayo','soy sauce','hot sauce','flour','baking','canned','can of'].some(k => n.includes(k))) return 'Pantry';
-  return null;
-}
-
-async function loadGrocery(silent = false) {
-  hideFab();
-  const wFab = document.getElementById('workout-fab');
-  if (wFab) wFab.style.display = 'none';
-  const el = document.getElementById('grocery-content');
-  if (!silent) el.innerHTML = '<div class="loading-spinner"><div class="spinner"></div></div>';
-  const view = localStorage.getItem('helm-grocery-view') || 'items';
-  try {
-    const items = await api('GET', 'grocery_items', `user_id=eq.${currentUserId}&order=created_at.asc&select=*`);
-    let html = `<div style="padding-bottom:80px">
-      <div class="type-toggle" style="margin-bottom:16px">
-        <button onclick="setGroceryView('items')" class="${view === 'items' ? 'active-income' : ''}">All Items</button>
-        <button onclick="setGroceryView('shopping')" class="${view === 'shopping' ? 'active-income' : ''}">Shopping</button>
-        <button onclick="setGroceryView('analysis')" class="${view === 'analysis' ? 'active-income' : ''}">Diet AI</button>
-      </div>`;
-    if (view === 'items') {
-      // Auto-categorize items missing a category, save silently in background
-      items.forEach(item => {
-        if (!item.category) {
-          item.category = detectGroceryCategory(item.name) || 'Other';
-          api('PATCH', 'grocery_items', `id=eq.${item.id}`, { category: item.category }).catch(() => {});
-        }
-      });
-      html += `<div style="position:relative;margin-bottom:14px">
-        <input id="grocery-search" type="text" placeholder="Search items…" oninput="filterGroceryItems(this.value)"
-          style="width:100%;padding:10px 14px 10px 36px;background:var(--bg-input);border:1px solid var(--border);border-radius:10px;color:var(--text);font-size:14px;box-sizing:border-box">
-        <svg viewBox="0 0 24 24" width="16" height="16" stroke="var(--muted)" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="position:absolute;left:11px;top:50%;transform:translateY(-50%);pointer-events:none"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      </div>`;
-      if (items.length === 0) {
-        html += `
-          <div class="empty-state">
-            <div class="empty-state-icon">🛒</div>
-            <div class="empty-state-text">No items yet.<br>Tap + to add groceries.</div>
-            <button class="btn btn-secondary" style="margin-top:16px" onclick="seedGroceryItems()">Populate common items</button>
-          </div>`;
-      } else {
-        const CAT_ORDER = ['Protein','Vegetables','Fruits','Grains & Bread','Dairy','Fats & Nuts','Pantry','Frozen','Beverages','Other'];
-        const grouped = {};
-        CAT_ORDER.forEach(c => grouped[c] = []);
-        items.forEach(item => {
-          const cat = item.category || 'Other';
-          if (!grouped[cat]) grouped[cat] = [];
-          grouped[cat].push(item);
-        });
-        // Default to collapsed
-        CAT_ORDER.forEach(c => { if (_groceryCollapsed[c] === undefined) _groceryCollapsed[c] = true; });
-        CAT_ORDER.filter(cat => grouped[cat].length > 0).forEach(cat => {
-          const catId = cat.replace(/[^a-zA-Z0-9]/g, '_');
-          const collapsed = !!_groceryCollapsed[cat];
-          html += `
-            <div style="margin-bottom:4px">
-              <div onclick="toggleGroceryCategory('${cat}')" style="cursor:pointer;display:flex;justify-content:space-between;align-items:center;padding:8px 4px 6px">
-                <span style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600">${cat} <span style="font-weight:400;opacity:0.7">(${grouped[cat].length})</span></span>
-                <svg id="gchev-${catId}" viewBox="0 0 24 24" width="14" height="14" stroke="var(--muted)" fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="transition:transform 0.2s;${collapsed ? 'transform:rotate(-90deg)' : ''}"><polyline points="6 9 12 15 18 9"/></svg>
-              </div>
-              <div id="gcat-${catId}" class="card" style="padding:0 12px;${collapsed ? 'display:none' : ''}">`;
-          grouped[cat].forEach(item => {
-            html += `<div class="list-item" data-item-name="${item.name.toLowerCase()}">
-              <div class="list-item-left"><div class="list-item-title">${item.name}</div></div>
-              <div style="display:flex;gap:8px;align-items:center">
-                <button id="cart-${item.id}" onclick="toggleGroceryToBuy('${item.id}',${item.to_buy})" style="background:none;border:none;cursor:pointer;padding:4px;display:flex">
-                  <svg viewBox="0 0 24 24" width="22" height="22" stroke="${item.to_buy ? '#22c55e' : 'var(--muted)'}" fill="${item.to_buy ? 'rgba(34,197,94,0.15)' : 'none'}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transition:stroke 0.15s,fill 0.15s"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
-                </button>
-                <button onclick="deleteGroceryItem('${item.id}')" style="background:none;border:none;color:var(--red);cursor:pointer;font-size:20px;padding:4px;line-height:1">×</button>
-              </div>
-            </div>`;
-          });
-          html += `</div></div>`;
-        });
-        html += `<button class="btn btn-secondary" style="width:100%;margin-top:10px;font-size:12px" onclick="seedGroceryItems()">+ Add missing common items</button>`;
-      }
-    } else if (view === 'shopping') {
-      const shopItems = items.filter(i => i.to_buy);
-      if (shopItems.length === 0) {
-        html += `<div class="empty-state"><div class="empty-state-icon">✓</div><div class="empty-state-text">Nothing on the list.<br>Go to All Items and tap the cart icon.</div></div>`;
-      } else {
-        html += '<div class="card">';
-        shopItems.forEach(item => {
-          html += `<div id="shop-row-${item.id}" class="list-item" onclick="toggleGroceryBought('${item.id}',${item.bought},'${item.name.replace(/'/g,"\\'")}','${(item.category||'Other').replace(/'/g,"\\'")}')" style="cursor:pointer">
-            <div class="list-item-left"><div id="shop-title-${item.id}" class="list-item-title" style="${item.bought ? 'text-decoration:line-through;color:var(--muted)' : ''}">${item.name}</div></div>
-            <div id="shop-check-${item.id}" style="width:24px;height:24px;border-radius:6px;border:2px solid ${item.bought ? 'var(--green)' : 'var(--border)'};background:${item.bought ? 'var(--green)' : 'none'};display:flex;align-items:center;justify-content:center;flex-shrink:0;transition:background 0.15s,border-color 0.15s">
-              ${item.bought ? '<svg viewBox="0 0 24 24" width="14" height="14" stroke="#0f1117" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>' : ''}
-            </div>
-          </div>`;
-        });
-        html += '</div>';
-        const boughtCount = shopItems.filter(i => i.bought).length;
-        html += `<button id="done-shopping-btn" class="btn btn-secondary" style="width:100%;margin-top:12px;${boughtCount === 0 ? 'display:none' : ''}" onclick="doneShopping()">Done Shopping (clear ${boughtCount})</button>`;
-      }
-    } else {
-      const since = new Date();
-      since.setDate(since.getDate() - 30);
-      const purchases = await api('GET', 'grocery_purchases', `user_id=eq.${currentUserId}&purchased_at=gte.${since.toISOString()}&order=purchased_at.desc&select=*`);
-      html += `<div style="font-size:11px;color:var(--muted);text-align:center;margin-bottom:12px">Based on ${purchases.length} item${purchases.length !== 1 ? 's' : ''} purchased in the last 30 days</div>`;
-      html += generateDietAnalysis(purchases);
-    }
-    html += '</div>';
-    el.innerHTML = html;
-    _tabLastLoad['grocery'] = Date.now();
-    let gFab = document.getElementById('grocery-fab');
-    if (view === 'items') {
-      if (!gFab) {
-        gFab = document.createElement('button');
-        gFab.id = 'grocery-fab';
-        gFab.className = 'fab';
-        gFab.innerHTML = '+';
-        gFab.onclick = openAddGroceryItem;
-        document.body.appendChild(gFab);
-      }
-      gFab.style.display = '';
-    } else {
-      if (gFab) gFab.style.display = 'none';
-    }
-  } catch(e) {
-    el.innerHTML = `<div class="empty-state"><div class="empty-state-text">Error loading</div></div>`;
-    showToast(e.message, 'error');
-  }
-}
-
-function setGroceryView(view) {
-  localStorage.setItem('helm-grocery-view', view);
-  loadGrocery();
-}
-
-function filterGroceryItems(q) {
-  const query = q.toLowerCase().trim();
-  document.querySelectorAll('#grocery-content .list-item[data-item-name]').forEach(row => {
-    row.style.display = !query || row.dataset.itemName.includes(query) ? '' : 'none';
-  });
-  document.querySelectorAll('#grocery-content [id^="gcat-"]').forEach(catDiv => {
-    const hasVisible = [...catDiv.querySelectorAll('.list-item')].some(r => r.style.display !== 'none');
-    const wrapper = catDiv.parentElement;
-    if (wrapper) wrapper.style.display = hasVisible ? '' : 'none';
-    if (query && hasVisible) catDiv.style.display = '';
-  });
-}
-
-function toggleGroceryCategory(cat) {
-  _groceryCollapsed[cat] = !_groceryCollapsed[cat];
-  const catId = cat.replace(/[^a-zA-Z0-9]/g, '_');
-  const el = document.getElementById('gcat-' + catId);
-  const chev = document.getElementById('gchev-' + catId);
-  if (el) el.style.display = _groceryCollapsed[cat] ? 'none' : '';
-  if (chev) chev.style.transform = _groceryCollapsed[cat] ? 'rotate(-90deg)' : '';
-}
-
-function openAddGroceryItem() {
-  const CATS = ['Protein','Vegetables','Fruits','Grains & Bread','Dairy','Fats & Nuts','Pantry','Frozen','Beverages','Other'];
-  document.getElementById('modal-root').innerHTML = `
-    <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
-      <div class="modal">
-        <div class="modal-title">Add Item</div>
-        <div class="field">
-          <label>Item Name</label>
-          <input type="text" id="grocery-name" placeholder="e.g. Almond milk" autocomplete="off">
-        </div>
-        <div class="field">
-          <label>Category <span id="grocery-cat-hint" style="color:var(--muted);font-style:italic;font-size:11px"></span></label>
-          <select id="grocery-cat">
-            <option value="">Select category…</option>
-            ${CATS.map(c => `<option value="${c}">${c}</option>`).join('')}
-          </select>
-        </div>
-        <div class="modal-actions">
-          <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-          <button class="btn btn-primary" onclick="saveGroceryItem()">Add</button>
-        </div>
-      </div>
-    </div>`;
-  const nameEl = document.getElementById('grocery-name');
-  nameEl.addEventListener('input', function() {
-    clearTimeout(this._t);
-    this._t = setTimeout(() => {
-      const suggested = detectGroceryCategory(this.value);
-      const catEl = document.getElementById('grocery-cat');
-      const hint = document.getElementById('grocery-cat-hint');
-      if (suggested && !catEl.value) {
-        catEl.value = suggested;
-        hint.textContent = '· auto-detected';
-      } else if (!this.value) {
-        hint.textContent = '';
-      }
-    }, 400);
-  });
-  setTimeout(() => nameEl.focus(), 100);
-}
-
-async function saveGroceryItem() {
-  const name = document.getElementById('grocery-name').value.trim();
-  const category = document.getElementById('grocery-cat').value || detectGroceryCategory(name) || 'Other';
-  if (!name) { showToast('Enter an item name', 'error'); return; }
-  try {
-    await api('POST', 'grocery_items', '', { user_id: currentUserId, name, category });
-    closeModal();
-    showToast('Item added', 'success');
-    loadGrocery(true);
-  } catch(e) {
-    showToast(e.message, 'error');
-  }
-}
-
-async function toggleGroceryToBuy(id, current) {
-  const newState = !current;
-  const btn = document.getElementById('cart-' + id);
-  if (btn) {
-    const svg = btn.querySelector('svg');
-    svg.setAttribute('stroke', newState ? '#22c55e' : 'var(--muted)');
-    svg.setAttribute('fill', newState ? 'rgba(34,197,94,0.15)' : 'none');
-    btn.onclick = () => toggleGroceryToBuy(id, newState);
-  }
-  try {
-    await api('PATCH', 'grocery_items', `id=eq.${id}`, { to_buy: newState });
-  } catch(e) {
-    if (btn) {
-      const svg = btn.querySelector('svg');
-      svg.setAttribute('stroke', current ? '#22c55e' : 'var(--muted)');
-      svg.setAttribute('fill', current ? 'rgba(34,197,94,0.15)' : 'none');
-      btn.onclick = () => toggleGroceryToBuy(id, current);
-    }
-    showToast(e.message, 'error');
-  }
-}
-
-async function toggleGroceryBought(id, current, name, category) {
-  const newState = !current;
-  const CHECK_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" stroke="#0f1117" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
-  const row = document.getElementById('shop-row-' + id);
-  const title = document.getElementById('shop-title-' + id);
-  const check = document.getElementById('shop-check-' + id);
-  // Optimistic update
-  if (row) row.onclick = () => toggleGroceryBought(id, newState, name, category);
-  if (title) { title.style.textDecoration = newState ? 'line-through' : ''; title.style.color = newState ? 'var(--muted)' : ''; }
-  if (check) { check.style.borderColor = newState ? 'var(--green)' : 'var(--border)'; check.style.background = newState ? 'var(--green)' : 'none'; check.innerHTML = newState ? CHECK_SVG : ''; }
-  // Update Done Shopping button count
-  const doneBtn = document.getElementById('done-shopping-btn');
-  if (doneBtn) {
-    const nowBought = [...document.querySelectorAll('[id^="shop-check-"]')].filter(el => el.style.background === 'var(--green)').length;
-    doneBtn.textContent = `Done Shopping (clear ${nowBought})`;
-    doneBtn.style.display = nowBought === 0 ? 'none' : '';
-  }
-  try {
-    await api('PATCH', 'grocery_items', `id=eq.${id}`, { bought: newState });
-  } catch(e) {
-    // Revert on failure
-    if (row) row.onclick = () => toggleGroceryBought(id, current, name, category);
-    if (title) { title.style.textDecoration = current ? 'line-through' : ''; title.style.color = current ? 'var(--muted)' : ''; }
-    if (check) { check.style.borderColor = current ? 'var(--green)' : 'var(--border)'; check.style.background = current ? 'var(--green)' : 'none'; check.innerHTML = current ? CHECK_SVG : ''; }
-    showToast(e.message, 'error');
-  }
-}
-
-async function deleteGroceryItem(id) {
-  try {
-    await api('DELETE', 'grocery_items', `id=eq.${id}`);
-    loadGrocery(true);
-  } catch(e) {
-    showToast(e.message, 'error');
-  }
-}
-
-async function doneShopping() {
-  try {
-    const bought = await api('GET', 'grocery_items', `user_id=eq.${currentUserId}&bought=eq.true&select=id,name,category`);
-    await Promise.all(bought.map(item =>
-      api('POST', 'grocery_purchases', '', { user_id: currentUserId, name: item.name, category: item.category || 'Other' }).catch(() => {})
-    ));
-    await Promise.all(bought.map(item =>
-      api('PATCH', 'grocery_items', `id=eq.${item.id}`, { bought: false, to_buy: false })
-    ));
-    showToast('Shopping done!', 'success');
-    loadGrocery();
-  } catch(e) {
-    showToast(e.message, 'error');
-  }
-}
-
-function generateDietAnalysis(items) {
-  const GROUPS = {
-    protein:    { label: 'Protein',         icon: '🥩', color: '#f97316',
-                  rec: 'chicken, salmon, eggs, lentils, or beans',
-                  keys: ['chicken','beef','fish','salmon','tuna','shrimp','turkey','lamb','pork','egg','eggs','tofu','tempeh','lentil','lentils','bean','beans','chickpea','chickpeas','edamame','steak','tilapia','cod','sardine','crab','protein','meat'] },
-    vegetables: { label: 'Vegetables',      icon: '🥦', color: '#22c55e',
-                  rec: 'spinach, broccoli, kale, bell peppers, or sweet potato',
-                  keys: ['spinach','kale','broccoli','cauliflower','carrot','tomato','cucumber','lettuce','celery','onion','garlic','pepper','zucchini','eggplant','asparagus','peas','corn','potato','sweet potato','beet','cabbage','brussels','arugula','mushroom','leek','scallion','bok choy','veggie','vegetable','greens','salad'] },
-    fruits:     { label: 'Fruits',           icon: '🍎', color: '#ef4444',
-                  rec: 'berries, bananas, oranges, apples, or mango',
-                  keys: ['apple','banana','orange','grape','strawberry','blueberry','raspberry','mango','pineapple','watermelon','peach','pear','cherry','kiwi','lemon','lime','avocado','pomegranate','melon','papaya','fruit','berries'] },
-    grains:     { label: 'Whole Grains',     icon: '🌾', color: '#f59e0b',
-                  rec: 'oats, brown rice, quinoa, or whole wheat bread',
-                  keys: ['rice','oats','oatmeal','quinoa','bread','pasta','tortilla','flour','cereal','granola','wheat','barley','buckwheat','farro','noodle','bagel','pita','wrap','cracker','grain'] },
-    dairy:      { label: 'Dairy / Calcium',  icon: '🥛', color: '#38bdf8',
-                  rec: 'milk, Greek yogurt, or cottage cheese',
-                  keys: ['milk','cheese','yogurt','butter','cream','mozzarella','cheddar','parmesan','feta','ricotta','sour cream','kefir','ghee','brie','gouda','cream cheese','dairy'] },
-    fats:       { label: 'Healthy Fats',     icon: '🫒', color: '#a78bfa',
-                  rec: 'olive oil, avocado, almonds, walnuts, or chia seeds',
-                  keys: ['olive oil','avocado','almond','walnut','cashew','peanut butter','almond butter','chia','flax','flaxseed','sunflower seed','pumpkin seed','sesame','tahini','coconut oil','nuts','seeds'] },
-  };
-
-  if (items.length === 0) {
-    return `<div class="empty-state"><div class="empty-state-icon">🥗</div><div class="empty-state-text">Add groceries to your list first.<br>The more items, the better the analysis.</div></div>`;
-  }
-
-  const names = items.map(i => i.name.toLowerCase());
-  const scores = {};
-  for (const [group, data] of Object.entries(GROUPS)) {
-    scores[group] = names.filter(n => data.keys.some(k => n.includes(k))).length;
-  }
-
-  const covered = Object.values(scores).filter(s => s > 0).length;
-  const pct = Math.round((covered / 6) * 100);
-  const scoreLabel = pct >= 83 ? 'Excellent' : pct >= 66 ? 'Good' : pct >= 50 ? 'Fair' : 'Needs Work';
-  const scoreColor = pct >= 83 ? 'var(--green)' : pct >= 66 ? 'var(--yellow)' : '#f97316';
-
-  let html = `
-    <div class="card" style="text-align:center;padding:20px 16px">
-      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1px;margin-bottom:8px">Diet Balance Score</div>
-      <div style="font-size:52px;font-weight:800;color:${scoreColor};line-height:1">${pct}%</div>
-      <div style="font-size:14px;font-weight:600;color:${scoreColor};margin-top:6px">${scoreLabel}</div>
-      <div style="font-size:12px;color:var(--muted);margin-top:4px">${covered} of 6 food groups · ${items.length} items analyzed</div>
-    </div>`;
-
-  html += `<div class="card"><div class="card-title">Food Group Coverage</div>`;
-  for (const [group, data] of Object.entries(GROUPS)) {
-    const s = scores[group];
-    const barPct = Math.min(100, s * 20);
-    const status = s === 0 ? 'Missing' : s < 3 ? 'Low' : 'Good';
-    const statusColor = s === 0 ? 'var(--red)' : s < 3 ? 'var(--yellow)' : 'var(--green)';
-    html += `
-      <div style="margin-bottom:14px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
-          <span style="font-size:13px;font-weight:600">${data.icon} ${data.label}</span>
-          <span style="font-size:11px;font-weight:600;color:${statusColor}">${status}${s > 0 ? ' · ' + s + (s === 1 ? ' item' : ' items') : ''}</span>
-        </div>
-        <div class="progress-bar"><div class="progress-fill" style="width:${barPct}%;background:${data.color}"></div></div>
-      </div>`;
-  }
-  html += '</div>';
-
-  const missing = Object.entries(GROUPS).filter(([g]) => scores[g] === 0);
-  const low = Object.entries(GROUPS).filter(([g]) => scores[g] > 0 && scores[g] < 3);
-
-  if (missing.length > 0 || low.length > 0) {
-    html += `<div class="card"><div class="card-title">Add to Your Next Shop</div>`;
-    missing.forEach(([g, data]) => {
-      html += `
-        <div style="margin-bottom:10px;padding:12px;background:rgba(239,68,68,0.06);border:1px solid rgba(239,68,68,0.2);border-radius:8px">
-          <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px">
-            <span style="font-size:15px">${data.icon}</span>
-            <span style="font-size:13px;font-weight:600">${data.label}</span>
-            <span class="badge badge-red" style="margin-left:auto">Missing</span>
-          </div>
-          <div style="font-size:12px;color:var(--muted)">Try: ${data.rec}</div>
-        </div>`;
-    });
-    low.forEach(([g, data]) => {
-      html += `
-        <div style="margin-bottom:10px;padding:12px;background:rgba(245,158,11,0.06);border:1px solid rgba(245,158,11,0.2);border-radius:8px">
-          <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px">
-            <span style="font-size:15px">${data.icon}</span>
-            <span style="font-size:13px;font-weight:600">${data.label}</span>
-            <span class="badge badge-yellow" style="margin-left:auto">Low</span>
-          </div>
-          <div style="font-size:12px;color:var(--muted)">Add variety: ${data.rec}</div>
-        </div>`;
-    });
-    html += '</div>';
-  } else {
-    html += `
-      <div class="card" style="text-align:center;padding:20px">
-        <div style="font-size:28px;margin-bottom:8px">🎯</div>
-        <div style="font-size:14px;font-weight:600;color:var(--green)">Well-balanced diet!</div>
-        <div style="font-size:12px;color:var(--muted);margin-top:4px">All major food groups are well represented.</div>
-      </div>`;
-  }
-
-  const tips = [
-    'Aim for at least 5 servings of vegetables and fruits per day.',
-    'Variety is key — rotate different colors of produce each week.',
-    'Whole grains have more fiber and nutrients than refined grains.',
-    'Lean protein at every meal helps maintain muscle and keeps you full.',
-    'Healthy fats from nuts and olive oil support brain and heart health.',
-    'Fermented dairy like yogurt and kefir supports gut microbiome health.',
-    'Drinking enough water helps nutrient absorption throughout the day.',
-  ];
-  const tip = tips[new Date().getDay() % tips.length];
-  html += `
-    <div style="padding:12px 14px;background:var(--bg-card);border:1px solid var(--border);border-radius:10px;margin-bottom:12px">
-      <div style="font-size:10px;color:var(--muted);letter-spacing:1px;text-transform:uppercase;margin-bottom:5px">Daily Tip</div>
-      <div style="font-size:12px;color:var(--text);line-height:1.6;font-style:italic">${tip}</div>
-    </div>`;
-
-  return html;
-}
-
-async function seedGroceryItems() {
-  const COMMON = [
-    { name: 'Chicken breast',           category: 'Protein' },
-    { name: 'Ground beef',              category: 'Protein' },
-    { name: 'Eggs',                     category: 'Protein' },
-    { name: 'Salmon',                   category: 'Protein' },
-    { name: 'Canned tuna',              category: 'Protein' },
-    { name: 'Shrimp',                   category: 'Protein' },
-    { name: 'Turkey breast',            category: 'Protein' },
-    { name: 'Lamb chops',               category: 'Protein' },
-    { name: 'Pork chops',               category: 'Protein' },
-    { name: 'Bacon',                    category: 'Protein' },
-    { name: 'Hot dogs',                 category: 'Protein' },
-    { name: 'Canned sardines',          category: 'Protein' },
-    { name: 'Spinach',                  category: 'Vegetables' },
-    { name: 'Broccoli',                 category: 'Vegetables' },
-    { name: 'Carrots',                  category: 'Vegetables' },
-    { name: 'Tomatoes',                 category: 'Vegetables' },
-    { name: 'Onions',                   category: 'Vegetables' },
-    { name: 'Garlic',                   category: 'Vegetables' },
-    { name: 'Bell peppers',             category: 'Vegetables' },
-    { name: 'Cucumbers',                category: 'Vegetables' },
-    { name: 'Romaine lettuce',          category: 'Vegetables' },
-    { name: 'Russet potatoes',          category: 'Vegetables' },
-    { name: 'Sweet potatoes',           category: 'Vegetables' },
-    { name: 'Zucchini',                 category: 'Vegetables' },
-    { name: 'Mushrooms',                category: 'Vegetables' },
-    { name: 'Celery',                   category: 'Vegetables' },
-    { name: 'Kale',                     category: 'Vegetables' },
-    { name: 'Cauliflower',              category: 'Vegetables' },
-    { name: 'Corn',                     category: 'Vegetables' },
-    { name: 'Green beans',              category: 'Vegetables' },
-    { name: 'Asparagus',                category: 'Vegetables' },
-    { name: 'Eggplant',                 category: 'Vegetables' },
-    { name: 'Cabbage',                  category: 'Vegetables' },
-    { name: 'Brussels sprouts',         category: 'Vegetables' },
-    { name: 'Beets',                    category: 'Vegetables' },
-    { name: 'Leeks',                    category: 'Vegetables' },
-    { name: 'Scallions',                category: 'Vegetables' },
-    { name: 'Bananas',                  category: 'Fruits' },
-    { name: 'Apples',                   category: 'Fruits' },
-    { name: 'Oranges',                  category: 'Fruits' },
-    { name: 'Strawberries',             category: 'Fruits' },
-    { name: 'Blueberries',              category: 'Fruits' },
-    { name: 'Grapes',                   category: 'Fruits' },
-    { name: 'Lemons',                   category: 'Fruits' },
-    { name: 'Limes',                    category: 'Fruits' },
-    { name: 'Avocados',                 category: 'Fruits' },
-    { name: 'Mangoes',                  category: 'Fruits' },
-    { name: 'Watermelon',               category: 'Fruits' },
-    { name: 'Peaches',                  category: 'Fruits' },
-    { name: 'Pears',                    category: 'Fruits' },
-    { name: 'Pineapple',                category: 'Fruits' },
-    { name: 'Raspberries',              category: 'Fruits' },
-    { name: 'Cherries',                 category: 'Fruits' },
-    { name: 'Kiwi',                     category: 'Fruits' },
-    { name: 'White rice',               category: 'Grains & Bread' },
-    { name: 'Brown rice',               category: 'Grains & Bread' },
-    { name: 'Oats',                     category: 'Grains & Bread' },
-    { name: 'Whole wheat bread',        category: 'Grains & Bread' },
-    { name: 'White bread',              category: 'Grains & Bread' },
-    { name: 'Pasta',                    category: 'Grains & Bread' },
-    { name: 'Flour tortillas',          category: 'Grains & Bread' },
-    { name: 'Corn tortillas',           category: 'Grains & Bread' },
-    { name: 'Quinoa',                   category: 'Grains & Bread' },
-    { name: 'Bagels',                   category: 'Grains & Bread' },
-    { name: 'Whole milk',               category: 'Dairy' },
-    { name: '2% milk',                  category: 'Dairy' },
-    { name: 'Butter',                   category: 'Dairy' },
-    { name: 'Cheddar cheese',           category: 'Dairy' },
-    { name: 'Mozzarella',               category: 'Dairy' },
-    { name: 'Greek yogurt',             category: 'Dairy' },
-    { name: 'Sour cream',               category: 'Dairy' },
-    { name: 'Cream cheese',             category: 'Dairy' },
-    { name: 'Parmesan',                 category: 'Dairy' },
-    { name: 'Cottage cheese',           category: 'Dairy' },
-    { name: 'Heavy cream',              category: 'Dairy' },
-    { name: 'Shredded cheese',          category: 'Dairy' },
-    { name: 'Olive oil',                category: 'Fats & Nuts' },
-    { name: 'Vegetable oil',            category: 'Fats & Nuts' },
-    { name: 'Peanut butter',            category: 'Fats & Nuts' },
-    { name: 'Almond butter',            category: 'Fats & Nuts' },
-    { name: 'Almonds',                  category: 'Fats & Nuts' },
-    { name: 'Walnuts',                  category: 'Fats & Nuts' },
-    { name: 'Cashews',                  category: 'Fats & Nuts' },
-    { name: 'Canned black beans',       category: 'Pantry' },
-    { name: 'Canned chickpeas',         category: 'Pantry' },
-    { name: 'Canned diced tomatoes',    category: 'Pantry' },
-    { name: 'Chicken broth',            category: 'Pantry' },
-    { name: 'Vegetable broth',          category: 'Pantry' },
-    { name: 'Tomato paste',             category: 'Pantry' },
-    { name: 'Tomato sauce',             category: 'Pantry' },
-    { name: 'All-purpose flour',        category: 'Pantry' },
-    { name: 'Sugar',                    category: 'Pantry' },
-    { name: 'Brown sugar',              category: 'Pantry' },
-    { name: 'Honey',                    category: 'Pantry' },
-    { name: 'Soy sauce',                category: 'Pantry' },
-    { name: 'Hot sauce',                category: 'Pantry' },
-    { name: 'Ketchup',                  category: 'Pantry' },
-    { name: 'Mustard',                  category: 'Pantry' },
-    { name: 'Mayonnaise',               category: 'Pantry' },
-    { name: 'Apple cider vinegar',      category: 'Pantry' },
-    { name: 'Balsamic vinegar',         category: 'Pantry' },
-    { name: 'Frozen peas',              category: 'Frozen' },
-    { name: 'Frozen corn',              category: 'Frozen' },
-    { name: 'Frozen mixed vegetables',  category: 'Frozen' },
-  ];
-
-  try {
-    const existing = await api('GET', 'grocery_items', `user_id=eq.${currentUserId}&select=name`);
-    const existingNames = new Set(existing.map(i => i.name.toLowerCase()));
-    const toAdd = COMMON.filter(({ name }) => !existingNames.has(name.toLowerCase()));
-    if (toAdd.length === 0) {
-      showToast('All common items already in your list', 'info');
-      return;
-    }
-    showToast('Adding items…', 'info');
-    await Promise.all(toAdd.map(({ name, category }) =>
-      api('POST', 'grocery_items', '', { user_id: currentUserId, name, category })
-    ));
-    showToast(`Added ${toAdd.length} items`, 'success');
-    loadGrocery(true);
-  } catch(e) {
     showToast(e.message, 'error');
   }
 }
