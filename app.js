@@ -148,7 +148,8 @@ function showApp() {
   document.getElementById('app-header').style.display = '';
   document.getElementById('content').style.display = '';
   document.getElementById('header-right').innerHTML =
-    `<button id="privacy-btn" class="privacy-btn" onclick="togglePrivacy()"></button>
+    `<button class="privacy-btn" id="settings-btn" onclick="openSettings()" aria-label="Settings">${GEAR_ICON}</button>
+     <button id="privacy-btn" class="privacy-btn" onclick="togglePrivacy()" aria-label="Hide amounts"></button>
      <button class="logout-btn" onclick="doLogout()">Logout</button>`;
   setDailyQuote();
   _privacyMode = localStorage.getItem('helm-privacy') === '1';
@@ -559,8 +560,8 @@ function generateInsights() {
   const topCat = Object.entries(d.byCat).filter(([k]) => k !== '__card_payment__').sort((a,b) => b[1]-a[1])[0];
   if (topCat) lines.push(`Biggest expense category: ${topCat[0]} at ${fmtS(topCat[1])}.`);
 
-  const coUtil = Math.round((d.coBalance / 7000) * 100);
-  const secUtil = Math.round((d.secBalance / 1000) * 100);
+  const coUtil = Math.round((d.coBalance / cardLimit('Capital One')) * 100);
+  const secUtil = Math.round((d.secBalance / cardLimit('Secure')) * 100);
   lines.push(`Capital One: ${fmtS(d.coBalance)} (${coUtil}% utilization). Secure: ${fmtS(d.secBalance)} (${secUtil}% utilization).`);
 
   // ── Budget Efficiency Analysis ────────────────────────────────────────────
@@ -706,18 +707,20 @@ async function loadDashboard(silent = false) {
       api('GET', 'transactions', `user_id=eq.${currentUserId}&${mr}&type=eq.expense&category=neq.__card_payment__&select=*&order=date.desc,created_at.desc`),
       api('GET', 'budgets',      `user_id=eq.${currentUserId}&month=eq.${_activeMonth}&category=neq.__income_goal__&select=*`),
       api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=*`),
-      api('GET', 'investment_snapshots', `user_id=eq.${currentUserId}&select=*&order=date.desc`),
       api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__income_goal__&select=*&order=created_at.desc`),
       api('GET', 'transactions', `user_id=eq.${currentUserId}&${mr}&type=eq.income&select=amount`),
+      loadSettings(),
+      loadBills().catch(() => []),
     ];
     if (!_cardBalanceCache) {
-      basePromises.push(api('GET', 'transactions', `user_id=eq.${currentUserId}&type=eq.expense&select=amount,description,category`));
+      // All-time card activity, paged so it never stops at the 1,000-row cap
+      basePromises.push(apiAll('transactions', `user_id=eq.${currentUserId}&type=eq.expense&select=id,amount,description,category&order=id`));
     }
     const results = await Promise.all(basePromises);
-    const [txns, budgets, goals, snapshots, allIncomeGoals, incomeTxns] = results;
+    const [txns, budgets, goals, allIncomeGoals, incomeTxns] = results;
     attachFulfillments(goals, await getGoalFulfillmentMap());
-    const allCardTxns = _cardBalanceCache || results[6] || [];
-    if (!_cardBalanceCache && results[6]) _cardBalanceCache = results[6];
+    const allCardTxns = _cardBalanceCache || results[7] || [];
+    if (!_cardBalanceCache && results[7]) _cardBalanceCache = results[7];
 
     // Compute cycle range for the active month (25th of prev → 24th of this)
     const [ay, am] = _activeMonth.split('-').map(Number);
@@ -811,15 +814,10 @@ async function loadDashboard(silent = false) {
         ${perDay != null && daysLabel != null && !_privacyMode ? `<div style="font-size:11px;color:var(--muted);margin-top:3px">${(perDay < 0 ? '-$' : '$') + Math.abs(perDay).toFixed(2)}/day · ${daysLabel}</div>` : ''}
       </div>
       <div class="stat-row two" style="margin-bottom:8px">
-        <div class="stat-card" onclick="openCardPayment('Capital One',${coBalance})" style="cursor:pointer">
-          <div class="stat-label">Capital One</div>
-          <div class="stat-value" style="color:${coBalance/7000>=0.6?'var(--red)':coBalance/7000>=0.3?'var(--orange)':'var(--green)'}">${privVal(fmt(coBalance))}</div>
-        </div>
-        <div class="stat-card" onclick="openCardPayment('Secure',${secBalance})" style="cursor:pointer">
-          <div class="stat-label">Secure</div>
-          <div class="stat-value" style="color:${secBalance/1000>=0.6?'var(--red)':secBalance/1000>=0.3?'var(--orange)':'var(--green)'}">${privVal(fmt(secBalance))}</div>
-        </div>
+        ${cardStatHtml('Capital One', coBalance)}
+        ${cardStatHtml('Secure', secBalance)}
       </div>
+      ${billsCardHtml()}
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:${activeGoal ? '10px' : '0'}">
           <div>
@@ -866,7 +864,7 @@ async function loadDashboard(silent = false) {
             <div class="list-item-sub"><span class="cat-tag">${t.category}</span>${card !== 'Debit' ? ` · <span class="cat-tag">${card}</span>` : ''} · ${fmtDate(t.date)}</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-            <span class="amount-expense">-${fmt(t.amount)}</span>
+            <span class="amount-expense">${privVal('-' + fmt(t.amount))}</span>
             <button class="btn btn-sm btn-secondary" style="padding:4px 7px;font-size:11px;white-space:nowrap" onclick="openReAddTxn(${t.amount},'${escapedDesc}','${escapedCat}','${card}')">+</button>
           </div>
         </div>`;
@@ -1148,7 +1146,8 @@ async function submitTxn() {
     }
     closeModal();
     showToast('Expense added', 'success');
-    loadDashboard(true);
+    invalidateFinanceTabs();
+    reloadActiveTab();
   } catch (e) { showToast(e.message, 'error'); }
 }
 
@@ -1250,7 +1249,10 @@ async function submitIncomeTxn() {
 async function deleteTxn(id) {
   if (!await showConfirm('Delete this transaction?')) return;
   try {
+    _cardBalanceCache = null;
     await api('DELETE', 'transactions', `id=eq.${id}`);
+    _cardBalanceCache = null;
+    invalidateFinanceTabs();
     showToast('Deleted', 'success');
     loadTransactions(true);
   } catch (e) { showToast(e.message, 'error'); }
@@ -1493,8 +1495,11 @@ async function loadSavings(silent = false) {
     const [goals, fmap] = await Promise.all([
       api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=*&order=created_at`),
       getGoalFulfillmentMap(),
+      loadSettings(),
+      loadTripCosts().catch(() => []),
     ]);
     attachFulfillments(goals, fmap);
+    _goalsCache = goals;
     const totalSaved     = goals.reduce((s, g) => s + goalProgress(g).saved, 0);
     const totalFulfilled = goals.reduce((s, g) => s + goalProgress(g).fulfilled, 0);
     const totalTarget    = goals.reduce((s, g) => s + goalProgress(g).target, 0);
@@ -1533,10 +1538,16 @@ async function loadSavings(silent = false) {
         const p   = pct(gp.progress, gp.target);
         let extra = '';
         let monthlyNeeded = null;
-        if (g.target_date) {
-          const diff = Math.ceil((new Date(g.target_date) - new Date()) / 86400000);
-          if (diff > 0) {
-            extra = `${diff} days left`;
+        const trip = goalTrip(g);
+        const tripOn = trip && trip.on;
+        if (g.target_date && !tripOn) {
+          // Calendar-day difference in local time (new Date('YYYY-MM-DD') is UTC midnight,
+          // which made goals look past due from ~7 PM ET the evening before)
+          const diff = daysUntil(g.target_date);
+          if (diff === 0) {
+            extra = 'Due today';
+          } else if (diff > 0) {
+            extra = `${diff} day${diff !== 1 ? 's' : ''} left`;
             if (gp.remaining > 0) {
               const monthsLeft = Math.max(1, Math.ceil(diff / 30.44));
               monthlyNeeded = gp.remaining / monthsLeft;
@@ -1568,11 +1579,12 @@ async function loadSavings(silent = false) {
           <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:8px;gap:8px;flex-wrap:wrap">
             <div style="min-width:0;flex:1">
               <div style="font-size:16px;font-weight:700">${escHtml(g.name)}</div>
-              ${extra ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">${extra}${monthlyNeeded ? ` · <span style="color:var(--accent)">${fmt(monthlyNeeded)}/mo needed</span>` : ''}</div>` : ''}
+              ${extra ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">${extra}${monthlyNeeded ? ` · <span style="color:var(--accent)">${privVal(fmt(monthlyNeeded))}/mo needed</span>` : ''}</div>` : ''}
             </div>
             <div class="goal-actions">
               <button class="btn btn-sm btn-primary" onclick="openDeposit('${g.id}',${gp.saved})">+ Add</button>
               <button class="btn btn-sm btn-secondary" onclick="openWithdraw('${g.id}',${gp.saved})">− Withdraw</button>
+              ${tripOn ? '' : `<button class="btn btn-sm btn-secondary" onclick="openTripSettings('${g.id}')" aria-label="Trip mode">✈</button>`}
               <button class="btn btn-sm btn-danger" onclick="deleteGoal('${g.id}')">✕</button>
             </div>
           </div>
@@ -1586,6 +1598,7 @@ async function loadSavings(silent = false) {
           </div>` : (gp.remaining > 0 ? `<div style="text-align:right;font-size:12px;color:var(--muted);margin-bottom:6px">${privVal(fmt(gp.remaining))} remaining</div>` : '')}
           <div class="progress-bar"><div class="progress-fill safe" style="width:${p}%"></div></div>
           <div style="text-align:right;font-size:12px;color:var(--muted);margin-top:4px">${p}% complete</div>
+          ${tripOn ? tripSectionHtml(g, gp) : ''}
           ${fulfillHtml}
         </div>`;
       });
@@ -1647,9 +1660,11 @@ function openDeposit(id, current) {
 
 async function submitDeposit(id, current) {
   const deposit = parseFloat(document.getElementById('dep-amount').value);
-  if (!deposit) { showToast('Enter an amount', 'error'); return; }
+  if (!(deposit > 0)) { showToast('Enter an amount', 'error'); return; }
   try {
-    await api('PATCH', 'savings_goals', `id=eq.${id}`, { current_amount: current + deposit });
+    const [fresh] = await api('GET', 'savings_goals', `id=eq.${id}&select=current_amount`);
+    const base = fresh ? parseFloat(fresh.current_amount || 0) : current;
+    await api('PATCH', 'savings_goals', `id=eq.${id}`, { current_amount: Math.round((base + deposit) * 100) / 100 });
     closeModal(); showToast('Deposit added', 'success'); loadSavings(true);
   } catch (e) { showToast(e.message, 'error'); }
 }
@@ -1672,9 +1687,11 @@ function openWithdraw(id, current) {
 async function submitWithdraw(id, current) {
   const amount = parseFloat(document.getElementById('wdr-amount').value);
   if (!amount) { showToast('Enter an amount', 'error'); return; }
-  if (amount > current) { showToast('Amount exceeds current balance', 'error'); return; }
   try {
-    await api('PATCH', 'savings_goals', `id=eq.${id}`, { current_amount: current - amount });
+    const [fresh] = await api('GET', 'savings_goals', `id=eq.${id}&select=current_amount`);
+    const base = fresh ? parseFloat(fresh.current_amount || 0) : current;
+    if (amount > base + 0.001) { showToast('Amount exceeds current balance', 'error'); return; }
+    await api('PATCH', 'savings_goals', `id=eq.${id}`, { current_amount: Math.round((base - amount) * 100) / 100 });
     closeModal(); showToast('Withdrawal saved', 'success'); loadSavings(true);
   } catch (e) { showToast(e.message, 'error'); }
 }
@@ -1689,14 +1706,15 @@ async function deleteGoal(id) {
   } catch (e) { showToast(e.message, 'error'); }
 }
 
-function openLogFulfilled(id) {
+function openLogFulfilled(id, prefill = null) {
+  _fulfillPrefill = prefill;
   document.getElementById('modal-root').innerHTML = `
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal">
         <div class="modal-title">Log Fulfilled Amount</div>
         <div style="font-size:13px;color:var(--muted);margin-top:-10px;margin-bottom:16px;line-height:1.45">For things you've already paid toward this goal, like a plane ticket. It still counts toward completion even after the money is spent.</div>
-        <div class="field"><label>What did you pay for?</label><input type="text" id="ff-label" placeholder="e.g. Plane ticket"></div>
-        <div class="field"><label>Amount</label><input type="number" id="ff-amount" placeholder="0.00" step="0.01" min="0" inputmode="decimal"></div>
+        <div class="field"><label>What did you pay for?</label><input type="text" id="ff-label" placeholder="e.g. Plane ticket" value="${prefill ? escHtml(prefill.label) : ''}"></div>
+        <div class="field"><label>Amount</label><input type="number" id="ff-amount" placeholder="0.00" step="0.01" min="0" inputmode="decimal" value="${prefill ? prefill.amount : ''}"></div>
         <div class="field"><label>Date</label><input type="date" id="ff-date" value="${localToday()}"></div>
         <div class="field-check">
           <input type="checkbox" id="ff-subtract" checked>
@@ -1713,6 +1731,7 @@ function openLogFulfilled(id) {
     </div>`;
 }
 
+let _fulfillPrefill = null;
 async function submitLogFulfilled(id) {
   const label = document.getElementById('ff-label').value.trim();
   const amount = parseFloat(document.getElementById('ff-amount').value);
@@ -1737,6 +1756,10 @@ async function submitLogFulfilled(id) {
     map[id] = [...(Array.isArray(map[id]) ? map[id] : []), entry];
     await saveGoalFulfillmentMap(map);
     if (subtracted) await api('PATCH', 'savings_goals', `id=eq.${id}`, { current_amount: parseFloat((saved - subtracted).toFixed(2)) });
+    if (_fulfillPrefill && _fulfillPrefill.costId) {
+      await linkTripCostToFulfilled(_fulfillPrefill.costId, entry.id).catch(() => {});
+    }
+    _fulfillPrefill = null;
     closeModal();
     showToast(subtracted ? 'Fulfilled amount logged and removed from saved balance' : 'Fulfilled amount logged', 'success');
     loadSavings(true);
@@ -1766,63 +1789,7 @@ async function deleteFulfilled(goalId, entryId) {
 
 // ─── Month Rollover ───────────────────────────────────────────────────────────
 
-async function checkMonthRollover() {
-  const lastMonth = prevMonth(currMonth());
-  const key = `helm-rollover-${lastMonth}`;
-  if (lastMonth < '2026-03') return; // app started March 2026
-  let doneMonths = [];
-  try {
-    const { data: { user } } = await sb.auth.getUser();
-    doneMonths = user?.user_metadata?.rollovers_done || [];
-  } catch (_) { return; } // can't confirm status — skip, retry next session
-  const markDone = async () => {
-    localStorage.setItem(key, '1');
-    if (!doneMonths.includes(lastMonth)) {
-      await sb.auth.updateUser({ data: { rollovers_done: [...doneMonths, lastMonth].slice(-24) } });
-    }
-  };
-  if (doneMonths.includes(lastMonth)) { localStorage.setItem(key, '1'); return; }
-  if (localStorage.getItem(key)) { await markDone().catch(() => {}); return; }
-
-  try {
-    const [allIncomeGoals, txns, goals] = await Promise.all([
-      api('GET', 'budgets',      `user_id=eq.${currentUserId}&category=eq.__income_goal__&select=*&order=created_at.desc`),
-      api('GET', 'transactions', `user_id=eq.${currentUserId}&${monthRange(lastMonth)}&type=eq.expense&category=neq.__card_payment__&select=amount`),
-      api('GET', 'savings_goals',`user_id=eq.${currentUserId}&select=*&order=created_at`),
-    ]);
-
-    if (!goals.length) { await markDone(); return; }
-
-    // Match income goal to this cycle's date range (same logic as dashboard)
-    const [ly, lm] = lastMonth.split('-').map(Number);
-    const csY = lm === 1 ? ly - 1 : ly, csM = lm === 1 ? 12 : lm - 1;
-    const cycleStart = `${csY}-${String(csM).padStart(2,'0')}-25`;
-    const cycleEnd   = `${lastMonth}-24`;
-    const incomeGoal = allIncomeGoals.find(g => {
-      if (!g.month.includes('_')) return false;
-      const [s, e] = g.month.split('_');
-      return s <= cycleEnd && e >= cycleStart;
-    }) || allIncomeGoals[0] || null;
-
-    if (!incomeGoal) { await markDone(); return; }
-    const incomeGoalAmt = parseFloat(incomeGoal.limit_amount);
-
-    // Everything unspent = income goal minus all expenses
-    const totalSpent = txns.reduce((s, t) => s + parseFloat(t.amount), 0);
-    const surplus    = parseFloat((incomeGoalAmt - totalSpent).toFixed(2));
-
-    await markDone();
-    if (surplus <= 0) return;
-
-    const goal      = goals[0];
-    const newAmount = parseFloat((parseFloat(goal.current_amount || 0) + surplus).toFixed(2));
-    await api('PATCH', 'savings_goals', `id=eq.${goal.id}`, { current_amount: newAmount });
-
-    showToast(`${monthLabel(lastMonth)}: +$${surplus.toFixed(2)} rolled over to savings`, 'success');
-  } catch (e) {
-    // silently skip — will retry next session
-  }
-}
+// checkMonthRollover() lives in features.js (claim-first, settings-driven).
 
 // ─── Investments ──────────────────────────────────────────────────────────────
 
@@ -1863,7 +1830,7 @@ async function loadPortfolio(silent = false) {
   try {
     const [accounts, snapshots, allHoldings, savingsGoals] = await Promise.all([
       api('GET', 'investment_accounts',  `user_id=eq.${currentUserId}&select=*&order=created_at`),
-      api('GET', 'investment_snapshots', `user_id=eq.${currentUserId}&select=*&order=date.asc,created_at.asc`),
+      apiAll('investment_snapshots', `user_id=eq.${currentUserId}&select=*&order=date.asc,created_at.asc,id.asc`),
       api('GET', 'crypto_holdings',      `user_id=eq.${currentUserId}&select=*`).catch(() => []),
       api('GET', 'savings_goals',        `user_id=eq.${currentUserId}&select=current_amount`).catch(() => []),
     ]);
