@@ -2849,6 +2849,45 @@ async function openWorkoutDayAndLog(dateStr) {
   openWorkoutModal(dateStr);
 }
 
+
+function workoutResetDate() {
+  const d = (_settings || {}).workout_reset;
+  return /^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d : null;
+}
+
+function formatWorkoutResetDate(d) {
+  return new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function workoutResetControlsHtml() {
+  const reset = workoutResetDate();
+  return reset
+    ? `<button class="btn btn-sm btn-secondary" id="wk-undo-reset" onclick="confirmUndoWorkoutReset()">Undo reset</button>`
+    : `<button class="btn btn-sm btn-secondary" id="wk-fresh-start" onclick="confirmFreshStart()">Fresh start</button>`;
+}
+
+async function confirmFreshStart() {
+  const ok = await showConfirm('Start a fresh record? Your workout history is kept. Streaks and Improving / Maintaining / Slacking will only count sessions from today on.', 'Fresh start');
+  if (!ok) return;
+  try {
+    await loadSettings();
+    await saveSettings({ ..._settings, workout_reset: localToday() });
+    showToast('Fresh start saved', 'success');
+    loadWorkout(true);
+  } catch (e) { showToast(e.message, 'error'); }
+}
+
+async function confirmUndoWorkoutReset() {
+  const ok = await showConfirm('Use all of your workout history for stats again? Nothing will be deleted.', 'Undo reset');
+  if (!ok) return;
+  try {
+    await loadSettings();
+    await saveSettings({ ..._settings, workout_reset: null });
+    showToast('Stats use full history again', 'success');
+    loadWorkout(true);
+  } catch (e) { showToast(e.message, 'error'); }
+}
+
 async function loadWorkout(silent = false) {
   hideFab();
   if (!_workoutWeek) _workoutWeek = getWeekMonday(new Date());
@@ -2969,18 +3008,21 @@ async function loadWorkout(silent = false) {
     // Streak: weeks in a row meeting the weekly target (default 4 days, editable in Settings)
     await loadSettings().catch(() => {});
     const targetDays = workoutTargetDays();
-    const dateSet = new Set(streakRows.map(w => w.date));
+    const resetDate = workoutResetDate();
+    const dateSet = new Set(streakRows.filter(w => !resetDate || w.date >= resetDate).map(w => w.date));
     let streak = 0;
     let daysThisWeek = 0;
     const todayDate = new Date();
     let wMon = getWeekMonday(new Date(todayDate));
     for (let i = 0; i < 52; i++) {
       const wSun = new Date(wMon); wSun.setDate(wSun.getDate() + 6);
+      if (resetDate && wSun.toLocaleDateString('en-CA') < resetDate) break;
       const endDate = i === 0 ? todayDate : wSun;
       let daysWorked = 0;
       const d = new Date(wMon);
       while (d <= endDate) {
-        if (dateSet.has(d.toLocaleDateString('en-CA'))) daysWorked++;
+        const ds = d.toLocaleDateString('en-CA');
+        if ((!resetDate || ds >= resetDate) && dateSet.has(ds)) daysWorked++;
         d.setDate(d.getDate() + 1);
       }
       if (i === 0) {
@@ -3008,21 +3050,37 @@ async function loadWorkout(silent = false) {
     const volLabel = totalVolume >= 1000 ? (totalVolume / 1000).toFixed(1) + 'k' : totalVolume || '—';
     const weekCals = workouts.reduce((s, w) => s + wkEstimateCalories(w.exercises || {}), 0);
 
-    // Overall assessment: compare recent 2 weeks vs prior 2 weeks
+    // Overall assessment: compare recent 2 weeks vs prior 2 weeks (sessions on or after a Fresh start only)
     const cutoff2w = new Date(); cutoff2w.setDate(cutoff2w.getDate() - 14);
     const cutoff4w = new Date(); cutoff4w.setDate(cutoff4w.getDate() - 28);
-    const recentH = historyRows.filter(w => new Date(w.date+'T12:00:00') >= cutoff2w);
-    const priorH  = historyRows.filter(w => { const d = new Date(w.date+'T12:00:00'); return d >= cutoff4w && d < cutoff2w; });
+    const resetBound = resetDate ? new Date(resetDate + 'T12:00:00') : null;
+    const afterReset = w => !resetBound || new Date(w.date+'T12:00:00') >= resetBound;
+    const recentH = historyRows.filter(w => afterReset(w) && new Date(w.date+'T12:00:00') >= cutoff2w);
+    const priorH  = historyRows.filter(w => {
+      const d = new Date(w.date+'T12:00:00');
+      return afterReset(w) && d >= cutoff4w && d < cutoff2w;
+    });
+    const postResetRows = historyRows.filter(afterReset);
     const calcVol = rows => rows.reduce((sum, w) => {
       return sum + (w.exercises?.exercises || []).reduce((s2, ex) =>
         s2 + (ex.sets || []).reduce((s3, s) => s3 + (s.reps||0)*(s.weight||0), 0), 0);
     }, 0);
     const recentVol = calcVol(recentH), priorVol = calcVol(priorH);
-    let assessLabel, assessColor, assessIcon;
-    if (historyRows.length === 0) {
+    let assessLabel, assessColor, assessIcon, assessSub = 'vs last 2 weeks';
+    const freshLabel = resetDate ? 'Fresh start since ' + formatWorkoutResetDate(resetDate) : null;
+    if (resetDate && postResetRows.length === 0) {
+      assessLabel = freshLabel; assessColor = 'var(--muted)'; assessIcon = '✨';
+      assessSub = 'History kept · log a session to begin';
+    } else if (postResetRows.length === 0) {
       assessLabel = 'No data yet'; assessColor = 'var(--muted)'; assessIcon = '—';
+      assessSub = '';
     } else if (priorH.length === 0) {
-      assessLabel = 'Just Starting'; assessColor = 'var(--green)'; assessIcon = '🌱';
+      if (resetDate) {
+        assessLabel = freshLabel; assessColor = 'var(--muted)'; assessIcon = '✨';
+        assessSub = 'History kept · log a few weeks to compare';
+      } else {
+        assessLabel = 'Just Starting'; assessColor = 'var(--green)'; assessIcon = '🌱';
+      }
     } else {
       const volRatio = priorVol > 0 ? recentVol / priorVol : 1;
       const freqRatio = priorH.length > 0 ? recentH.length / priorH.length : 1;
@@ -3030,6 +3088,7 @@ async function loadWorkout(silent = false) {
       if (score >= 1.05) { assessLabel = 'Improving'; assessColor = 'var(--green)'; assessIcon = '📈'; }
       else if (score < 0.90) { assessLabel = 'Slacking'; assessColor = 'var(--red)'; assessIcon = '📉'; }
       else { assessLabel = 'Maintaining'; assessColor = 'var(--yellow)'; assessIcon = '➡️'; }
+      if (resetDate) assessSub = 'vs last 2 weeks · since ' + formatWorkoutResetDate(resetDate);
     }
 
     const weekLabel = `${mon.toLocaleDateString('en-US',{month:'short',day:'numeric'})} – ${sun.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})}`;
@@ -3205,13 +3264,16 @@ async function loadWorkout(silent = false) {
       ${weightCard}
       ${weekCoverageCard}
       ${suggestionCard}
-      <div class="card" style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px">
-        <div>
+      <div class="card" id="wk-overall-card" style="display:flex;align-items:center;justify-content:space-between;padding:14px 16px;gap:12px">
+        <div style="min-width:0">
           <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600;margin-bottom:4px">Overall</div>
-          <div style="font-size:20px;font-weight:800;color:${assessColor}">${assessIcon} ${assessLabel}</div>
-          <div style="font-size:11px;color:var(--muted);margin-top:2px">vs last 2 weeks</div>
+          <div style="font-size:20px;font-weight:800;color:${assessColor};line-height:1.25">${assessIcon} ${assessLabel}</div>
+          ${assessSub ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">${assessSub}</div>` : ''}
         </div>
-        <button onclick="_workoutAnalysis=true;loadWorkout()" class="btn btn-secondary btn-sm">Full Analysis →</button>
+        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex-shrink:0">
+          <button onclick="_workoutAnalysis=true;loadWorkout()" class="btn btn-secondary btn-sm">Full Analysis →</button>
+          ${workoutResetControlsHtml()}
+        </div>
       </div>
     </div>`;
 
@@ -3815,12 +3877,16 @@ async function deleteWorkout(id) {
 
 async function _loadWorkoutAnalysisPage(el) {
   try {
+    await loadSettings().catch(() => {});
+    const resetDate = workoutResetDate();
     const since1y = new Date(); since1y.setDate(since1y.getDate() - 365);
     const since1yStr = since1y.toLocaleDateString('en-CA');
     const all = await api('GET', 'workouts', `user_id=eq.${currentUserId}&date=gte.${since1yStr}&order=date.desc&select=*`);
+    const afterReset = w => !resetDate || w.date >= resetDate;
+    const statRows = all.filter(afterReset);
 
     const since90 = new Date(); since90.setDate(since90.getDate() - 90);
-    const last90 = all.filter(w => new Date(w.date + 'T12:00:00') >= since90);
+    const last90 = statRows.filter(w => new Date(w.date + 'T12:00:00') >= since90);
 
     // ── Muscle group coverage ──
     const MUSCLES = ['Chest','Back','Shoulders','Biceps','Triceps','Legs','Core'];
@@ -3875,7 +3941,7 @@ async function _loadWorkoutAnalysisPage(el) {
     const cutoff3w = new Date(); cutoff3w.setDate(cutoff3w.getDate() - 21);
     const cutoff6w = new Date(); cutoff6w.setDate(cutoff6w.getDate() - 42);
     const exMap = {};
-    all.forEach(w => {
+    statRows.forEach(w => {
       if (w.exercises?.type !== 'weights') return;
       const wDate = new Date(w.date + 'T12:00:00');
       const isRecent = wDate >= cutoff3w;
@@ -3915,7 +3981,7 @@ async function _loadWorkoutAnalysisPage(el) {
 
       let trend, trendColor;
       if (!data.prior.sessions) {
-        trend = 'New'; trendColor = 'var(--muted)';
+        trend = resetDate ? 'Fresh start' : 'New'; trendColor = 'var(--muted)';
       } else {
         const volRatio  = data.prior.vol > 0 ? data.recent.vol / data.prior.vol : 1;
         const freqRatio = data.recent.sessions / data.prior.sessions;
@@ -3941,18 +4007,25 @@ async function _loadWorkoutAnalysisPage(el) {
       </div>`;
     });
 
+    const resetNote = resetDate
+      ? `<div class="hint-text" id="wk-reset-note" style="margin:0 4px 12px">Stats start ${formatWorkoutResetDate(resetDate)}. Your full workout history is still in the calendar.</div>`
+      : '';
+    const coverageTitle = resetDate ? 'Muscle Group Coverage · Since fresh start' : 'Muscle Group Coverage · Last 90 Days';
+    const progressTitle = resetDate ? 'Exercise Progress · Since fresh start' : 'Exercise Progress · Last 6 Weeks';
     el.innerHTML = `<div style="padding-bottom:80px">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;padding:0 4px">
         <button onclick="_workoutAnalysis=false;loadWorkout()" style="background:none;border:none;color:var(--accent);font-size:26px;cursor:pointer;padding:0;line-height:1">‹</button>
-        <div style="font-size:17px;font-weight:700">Workout Analysis</div>
+        <div style="font-size:17px;font-weight:700;flex:1">Workout Analysis</div>
+        ${workoutResetControlsHtml()}
       </div>
+      ${resetNote}
       <div class="card">
-        <div class="card-title">Muscle Group Coverage · Last 90 Days</div>
+        <div class="card-title">${coverageTitle}</div>
         ${muscleHTML || '<div style="color:var(--muted);font-size:13px">No weight training logged yet.</div>'}
       </div>
       <div class="card" style="margin-top:0">
-        <div class="card-title">Exercise Progress · Last 6 Weeks</div>
-        ${progressHTML || '<div style="color:var(--muted);font-size:13px">Log a few weeks of workouts to see progress.</div>'}
+        <div class="card-title">${progressTitle}</div>
+        ${progressHTML || '<div style="color:var(--muted);font-size:13px">' + (resetDate ? 'Log a session after your fresh start to see progress.' : 'Log a few weeks of workouts to see progress.') + '</div>'}
       </div>
     </div>`;
 

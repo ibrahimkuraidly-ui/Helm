@@ -96,6 +96,7 @@ function normalizeSettings(s) {
     trips,
     workout_days: wd >= 2 && wd <= 7 ? wd : 4,
     weight_goal: wg > 0 ? wg : null,
+    workout_reset: /^\d{4}-\d{2}-\d{2}$/.test(s.workout_reset || '') ? s.workout_reset : null,
     side_account_id: s.side_account_id || null,
     legacy_experiment_deleted: !!s.legacy_experiment_deleted,
   };
@@ -205,7 +206,7 @@ async function openSettings() {
             </div>
           </div>
         </div>
-        <div class="hint-text">Your streak counts weeks where you hit this many workout days. Leave goal weight blank if you don't want a target line on the chart.</div>
+        <div class="hint-text">Your streak counts weeks where you hit this many workout days. Leave goal weight blank if you don't want a target line on the chart.${s.workout_reset ? ' Stats were reset on ' + new Date(s.workout_reset + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + '. Undo this from the Workout tab — history is kept.' : ' Fresh start on the Workout tab resets streaks and progress labels without deleting history.'}</div>
 
         <div class="settings-section-title">Stock quotes</div>
         <div class="hint-text" style="margin-top:0">A free API key from twelvedata.com or finnhub.io, stored only on this device — never on your login. Needed for live AMZN, WMT and index prices.</div>
