@@ -256,6 +256,8 @@ function sideAccountValue(quotes) {
 
 function sideGoalFor(total) { return total >= 1000 ? 2000 : 1000; }
 
+const TRACKED_TRADING_NAME = 'Trading';
+
 function normalizeAcctName(s) {
   return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
@@ -268,85 +270,62 @@ function scoreTradingAccount(a) {
   if (/experiment trading|expirement trading/.test(n)) score += 8;
   return score;
 }
-// Prefer a saved link, otherwise a name like "Experiment Trading" / "Expirement Trading".
-function findTradingAccount(accounts) {
-  const id = (_settings || {}).side_account_id;
-  if (id) {
-    const hit = (accounts || []).find(a => a.id === id);
-    if (hit) return hit;
+// The hand-entered "Experiment Trading" (and the Expirement typo) account — not the tracked "Trading" account we create.
+function isLegacyExperimentAccount(a) {
+  if (!a) return false;
+  if (normalizeAcctName(a.name) === normalizeAcctName(TRACKED_TRADING_NAME)) return false;
+  return scoreTradingAccount(a) >= 10;
+}
+
+// One-time cleanup: delete the typed Experiment Trading account and its snapshots via the signed-in API (RLS).
+// We cannot do this from the server — there is no user session, only the public anon key.
+async function removeLegacyExperimentAccounts(accounts, snapshots) {
+  const doomed = (accounts || []).filter(isLegacyExperimentAccount);
+  const deleted = [];
+  for (const a of doomed) {
+    try {
+      await api('DELETE', 'investment_snapshots', `account_id=eq.${a.id}`);
+      await api('DELETE', 'crypto_holdings', `account_id=eq.${a.id}&user_id=eq.${currentUserId}`).catch(() => {});
+      await api('DELETE', 'investment_accounts', `id=eq.${a.id}`);
+      deleted.push({ id: a.id, name: a.name });
+    } catch (e) {
+      console.warn('Helm: could not delete legacy Experiment Trading account', a.id, e && e.message);
+    }
   }
-  let best = null, bestScore = 0;
-  (accounts || []).forEach(a => {
-    const sc = scoreTradingAccount(a);
-    if (sc > bestScore) { best = a; bestScore = sc; }
-  });
-  return bestScore >= 10 ? best : null;
-}
-async function rememberTradingAccountLink(account) {
-  if (!account || ((_settings || {}).side_account_id === account.id)) return;
+  if (!deleted.length) return { accounts, snapshots, deleted };
+  const gone = new Set(deleted.map(d => d.id));
+  accounts = accounts.filter(a => !gone.has(a.id));
+  snapshots = snapshots.filter(s => !gone.has(s.account_id));
   try {
     await loadSettings();
-    if ((_settings || {}).side_account_id === account.id) return;
-    await saveSettings({ ..._settings, side_account_id: account.id });
+    const patch = { ..._settings, legacy_experiment_deleted: true };
+    if (gone.has(patch.side_account_id)) patch.side_account_id = null;
+    patch.legacy_experiment_deleted_names = deleted.map(d => d.name).slice(0, 4);
+    await saveSettings(patch);
   } catch (_) {}
+  return { accounts, snapshots, deleted };
 }
-function sideValueMode() {
-  const m = (_settings || {}).side_value;
-  return m === 'tracked' || m === 'logged' ? m : null;
-}
-function valuesClose(a, b) {
-  if (a == null || b == null || isNaN(a) || isNaN(b)) return false;
-  return Math.abs(round2(a) - round2(b)) <= 1;
-}
-// Logged (what he typed) stays the Net Worth figure until he accepts tracked,
-// or the two already agree within $1.
-function tradingDisplayValue(logged, tracked, mode) {
-  if (mode === 'tracked') return tracked;
-  if (mode === 'logged' && logged != null) return logged;
-  if (logged == null) return tracked;
-  if (valuesClose(logged, tracked)) return tracked;
-  return logged;
-}
-function shouldUpsertTracked(logged, tracked, mode) {
-  if (tracked == null || isNaN(tracked)) return false;
-  if (mode === 'logged') return false;
-  if (mode === 'tracked') return true;
-  if (logged == null) return true;
-  return valuesClose(logged, tracked);
-}
-function needsReconcile(logged, tracked, mode) {
-  if (mode === 'tracked' || mode === 'logged') return false;
-  if (logged == null || tracked == null) return false;
-  return !valuesClose(logged, tracked);
-}
-async function setSideValueMode(mode) {
-  try {
-    await loadSettings();
-    await saveSettings({ ..._settings, side_value: mode || null });
-  } catch (e) { showToast(e.message, 'error'); return; }
-  loadPortfolio(true);
-}
-async function submitSideLink() {
-  const id = document.getElementById('side-link-acct')?.value;
-  if (!id) { showToast('Pick the Experiment Trading account', 'error'); return; }
-  try {
-    await loadSettings();
-    await saveSettings({ ..._settings, side_account_id: id, side_value: null });
-    showToast('Trading account linked', 'success');
-    loadPortfolio(true);
-  } catch (e) { showToast(e.message, 'error'); }
-}
-function sideLinkCardHtml(accounts) {
-  const opts = (accounts || []).map(a =>
-    `<option value="${a.id}">${escHtml(a.name)}${a.account_type ? ' · ' + escHtml(a.account_type) : ''}</option>`
-  ).join('');
-  return `<div class="card" id="side-link-card">
-    <div class="card-title">Link Experiment Trading</div>
-    <div class="hint-text" style="margin-top:0">Cash, positions and open orders should live on the account you already typed a balance for, so one total counts in Net Worth. I couldn't match it automatically — pick it here. Nothing is added to Net Worth twice.</div>
-    ${opts ? `<div class="field"><label>Account</label><select id="side-link-acct">${opts}</select></div>
-      <button class="btn btn-primary" style="width:100%" onclick="submitSideLink()">Use this account</button>`
-      : '<div class="hint-text">Add an investment account (for example, Experiment Trading) and log its balance, then come back to attach your positions.</div>'}
-  </div>`;
+
+async function ensureTrackedTradingAccount(accounts) {
+  const id = (_settings || {}).side_account_id;
+  let acct = id ? (accounts || []).find(a => a.id === id && !isLegacyExperimentAccount(a)) : null;
+  if (!acct) acct = (accounts || []).find(a => normalizeAcctName(a.name) === normalizeAcctName(TRACKED_TRADING_NAME));
+  if (acct) {
+    if ((_settings || {}).side_account_id !== acct.id) {
+      try { await loadSettings(); await saveSettings({ ..._settings, side_account_id: acct.id }); } catch (_) {}
+    }
+    return acct;
+  }
+  const [created] = await api('POST', 'investment_accounts', '', {
+    user_id: currentUserId,
+    name: TRACKED_TRADING_NAME,
+    institution: 'Crypto.com',
+    account_type: 'Brokerage',
+  });
+  if (!created) throw new Error('Could not create the Trading account');
+  accounts.push(created);
+  try { await loadSettings(); await saveSettings({ ..._settings, side_account_id: created.id }); } catch (_) {}
+  return created;
 }
 
 function sideAccountBodyHtml(quotes) {
@@ -407,51 +386,24 @@ function sideAccountBodyHtml(quotes) {
     </div>`;
 }
 
-function tradingReconcileHtml(logged, tracked) {
-  return `<div class="trip-box" id="side-reconcile" style="margin:10px 0">
-    <div style="font-size:13px;font-weight:600;margin-bottom:6px">Two totals on this account</div>
-    <div class="hint-text" style="margin-top:0">Your last logged balance is ${privVal(fmt(logged))}. Cash + positions currently add up to ${privVal(fmt(tracked))}. Net Worth is using your logged number until you pick one.</div>
-    <div style="display:flex;gap:8px;margin-top:8px">
-      <button class="btn btn-primary wk-tap" style="flex:1" onclick="setSideValueMode('tracked')">Use tracked total</button>
-      <button class="btn btn-secondary wk-tap" style="flex:1" onclick="setSideValueMode('logged')">Keep my logged balance</button>
-    </div>
-  </div>`;
-}
-
 function tradingAccountCardHtml(account, quotes, opts) {
   opts = opts || {};
-  const logged = opts.logged;
-  const tracked = opts.tracked != null ? opts.tracked : sideAccountValue(quotes);
-  const mode = opts.mode != null ? opts.mode : sideValueMode();
-  const display = opts.display != null ? opts.display : tradingDisplayValue(logged, tracked, mode);
-  const lastDate = opts.lastDate || '';
+  const display = opts.display != null ? opts.display : sideAccountValue(quotes);
   const priced = !!opts.priced;
-  const reconcile = needsReconcile(logged, tracked, mode) ? tradingReconcileHtml(logged, tracked) : '';
-  const usingTracked = mode === 'tracked' || (mode == null && (logged == null || valuesClose(logged, tracked)));
-  const sub = usingTracked
-    ? 'Cash + positions · counts in Net Worth'
-    : (mode === 'logged' ? 'Using your logged balance in Net Worth' : 'Counts in Net Worth as your logged balance');
-  const source = usingTracked
-    ? (priced ? 'Live value' : 'Cash + positions (cost when a price is missing)')
-    : (lastDate ? 'Logged ' + lastDate : 'Logged balance');
+  const source = priced ? 'Live value · counts in Net Worth' : 'Cash + positions (cost when a price is missing) · counts in Net Worth';
   return `<div class="card" id="side-acct-card" data-account-id="${account.id}">
     <div style="display:flex;justify-content:space-between;align-items:flex-start">
       <div>
         <div style="font-size:16px;font-weight:700">${escHtml(account.name)}</div>
         <div style="font-size:12px;color:var(--muted);margin-top:2px">${account.institution ? escHtml(account.institution) + ' · ' : ''}${escHtml(account.account_type || 'Brokerage')}</div>
-        <div style="font-size:11px;color:var(--muted);margin-top:2px">${sub}</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:2px">Cash + positions</div>
       </div>
       <div style="text-align:right">
         <div style="font-size:22px;font-weight:800;color:var(--green)">${display != null ? privVal(fmt(display)) : '—'}</div>
         <div style="font-size:11px;color:var(--muted);margin-top:2px">${source}</div>
-        <div style="display:flex;gap:6px;margin-top:6px;justify-content:flex-end">
-          <button class="btn btn-sm btn-primary" onclick="openLogBalance('${account.id}')">Log Balance</button>
-          <button class="btn btn-sm btn-danger" onclick="deleteAccount('${account.id}')">✕</button>
-        </div>
       </div>
     </div>
-    ${reconcile}
-    <div class="hint-text">Staked SOL stays on your crypto account, not here.</div>
+    <div class="hint-text">Staked SOL stays on your crypto account, not here. Edit cash or positions below — this total is what counts in Net Worth.</div>
     ${sideAccountBodyHtml(quotes)}
   </div>`;
 }
@@ -558,14 +510,6 @@ async function deleteSideOrd(id) {
   catch (e) { showToast(e.message, 'error'); }
 }
 
-async function maybeResetSideModeAfterTrade() {
-  if (sideValueMode() !== 'logged') return;
-  try {
-    await loadSettings();
-    await saveSettings({ ..._settings, side_value: null });
-  } catch (_) {}
-}
-
 async function markSideFilled(id) {
   const o = _sideOrd.find(x => x.id === id);
   if (!o) return;
@@ -600,7 +544,6 @@ async function markSideFilled(id) {
     await api('DELETE', 'budgets', `id=eq.${o.id}`);
     showToast(`${o.side} ${o.s} marked filled`, 'success');
     _sideLoaded = false;
-    await maybeResetSideModeAfterTrade();
     loadPortfolio(true);
   } catch (e) { showToast(e.message, 'error'); }
 }
@@ -614,7 +557,6 @@ async function markSideSold(id) {
     await api('DELETE', 'budgets', `id=eq.${p.id}`);
     showToast(`${p.s} marked sold`, 'success');
     _sideLoaded = false;
-    await maybeResetSideModeAfterTrade();
     loadPortfolio(true);
   } catch (e) { showToast(e.message, 'error'); }
 }
