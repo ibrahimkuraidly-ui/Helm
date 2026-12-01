@@ -96,6 +96,8 @@ function normalizeSettings(s) {
     trips,
     workout_days: wd >= 2 && wd <= 7 ? wd : 4,
     weight_goal: wg > 0 ? wg : null,
+    side_account_id: s.side_account_id || null,
+    side_value: ['tracked', 'logged'].includes(s.side_value) ? s.side_value : null,
   };
 }
 
@@ -147,11 +149,21 @@ async function openSettings() {
   document.getElementById('app-switcher')?.classList.add('hidden');
   document.getElementById('modal-root').innerHTML = `<div class="modal-overlay" onclick="if(event.target===this)closeModal()"><div class="modal"><div class="loading-spinner"><div class="spinner"></div></div></div></div>`;
   let goals = [];
+  let investAccts = _accountsCache || [];
   try {
     await loadSettings(true);
-    goals = await api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=id,name&order=created_at`);
+    const [g, accts] = await Promise.all([
+      api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=id,name&order=created_at`),
+      api('GET', 'investment_accounts', `user_id=eq.${currentUserId}&select=id,name,account_type&order=created_at`).catch(() => investAccts),
+    ]);
+    goals = g;
+    investAccts = accts || investAccts;
   } catch (e) { showToast(e.message, 'error'); }
   _goalsCache = goals;
+  const sideId = (_settings || {}).side_account_id || (findTradingAccount(investAccts) || {}).id || '';
+  const sideAcctOpts = '<option value="">— Not linked —</option>' + investAccts.map(a =>
+    `<option value="${a.id}"${a.id === sideId ? ' selected' : ''}>${escHtml(a.name)}${a.account_type ? ' · ' + escHtml(a.account_type) : ''}</option>`
+  ).join('');
   const s = _settings || normalizeSettings(null);
   const r = s.rollover;
   const goalOpts = goals.map(g => `<option value="${g.id}"${r.goal_id === g.id ? ' selected' : ''}>${escHtml(g.name)}</option>`).join('');
@@ -222,6 +234,12 @@ async function openSettings() {
         </div>
         <div class="hint-text">Comma-separated tickers, up to 16.</div>
 
+        <div class="settings-section-title">Trading account</div>
+        <div class="hint-text" style="margin-top:0">This is the Experiment Trading account you typed a balance for. Cash, positions and open orders live on it, and one total (cash + positions) counts in Net Worth.</div>
+        <div class="field"><label>Account</label>
+          <select id="set-side-account">${investAccts.length ? sideAcctOpts : '<option value="">Add an investment account first</option>'}</select>
+        </div>
+
         <div class="settings-section-title">Backup</div>
         <div class="hint-text" style="margin-top:0">Download everything in Helm — spending, budgets, goals, investments, workouts and settings. Leftover water or grocery data, if any, is included too.</div>
         <div style="display:flex;gap:8px">
@@ -279,6 +297,11 @@ function readSettingsForm() {
   const wgRaw = document.getElementById('set-weight-goal')?.value;
   const wg = parseFloat(wgRaw);
   next.weight_goal = wgRaw && wg > 0 ? wg : null;
+  const sideEl = document.getElementById('set-side-account');
+  if (sideEl) {
+    next.side_account_id = sideEl.value || null;
+    if (next.side_account_id !== ((_settings || {}).side_account_id || null)) next.side_value = null;
+  }
   return next;
 }
 
