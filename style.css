@@ -150,6 +150,26 @@ header { position: fixed; top: 0; left: 0; right: 0; height: var(--header-h); ba
   -webkit-tap-highlight-color: transparent;
 }
 .range-toggle button.active { background: var(--bg-card); color: var(--text); }
+.chart-focus-row { display: flex; gap: 6px; overflow-x: auto; margin: 0 0 8px; padding-bottom: 2px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.chart-focus-row::-webkit-scrollbar { display: none; }
+.chart-focus-row button {
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 6px 12px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  white-space: nowrap;
+}
+.chart-focus-row button.active { color: var(--text); border-color: var(--accent); background: rgba(241,245,249,0.08); }
+.portfolio-acct-card { cursor: pointer; }
+.portfolio-acct-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
 
 
 /* Category tag */

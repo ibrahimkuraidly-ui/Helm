@@ -391,7 +391,7 @@ function tradingAccountCardHtml(account, quotes, opts) {
   const display = opts.display != null ? opts.display : sideAccountValue(quotes);
   const priced = !!opts.priced;
   const source = priced ? 'Live value · counts in Net Worth' : 'Cash + positions (cost when a price is missing) · counts in Net Worth';
-  return `<div class="card" id="side-acct-card" data-account-id="${account.id}">
+  return `<div class="card portfolio-acct-card" id="side-acct-card" data-account-id="${account.id}" onclick="if(!event.target.closest('button'))setPortfolioChartFocus('${account.id}')">
     <div style="display:flex;justify-content:space-between;align-items:flex-start">
       <div>
         <div style="font-size:16px;font-weight:700">${escHtml(account.name)}</div>
