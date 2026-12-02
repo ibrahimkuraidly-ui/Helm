@@ -697,17 +697,15 @@ async function loadDashboard(silent = false) {
     const remaining      = incomeGoalAmt != null ? incomeGoalAmt - expenses : null;
 
     // Card balances (all-time)
-    let coBalance = 0, secBalance = 0;
+    const cardBal = {};
+    CARD_NAMES.forEach(c => { cardBal[c] = 0; });
     allCardTxns.forEach(t => {
       const card = txnCard(t);
-      if (t.category === '__card_payment__') {
-        if (card === 'Capital One') coBalance  -= parseFloat(t.amount);
-        if (card === 'Secure')      secBalance -= parseFloat(t.amount);
-      } else {
-        if (card === 'Capital One') coBalance  += parseFloat(t.amount);
-        if (card === 'Secure')      secBalance += parseFloat(t.amount);
-      }
+      if (!(card in cardBal)) return;
+      cardBal[card] += (t.category === '__card_payment__' ? -1 : 1) * parseFloat(t.amount);
     });
+    const coBalance = cardBal['Capital One'], secBalance = cardBal['Secure'];
+    const extraCards = CARD_NAMES.filter(c => c !== 'Capital One' && c !== 'Secure' && Math.abs(cardBal[c]) > 0.005);
 
     // Spending by category
     const byCat = {};
@@ -770,6 +768,7 @@ async function loadDashboard(silent = false) {
         ${cardStatHtml('Capital One', coBalance)}
         ${cardStatHtml('Secure', secBalance)}
       </div>
+      ${extraCards.length ? `<div class="stat-row two" style="margin-bottom:8px">${extraCards.map(c => cardStatHtml(c, cardBal[c])).join('')}</div>` : ''}
       ${billsCardHtml()}
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:${activeGoal ? '10px' : '0'}">
@@ -814,7 +813,7 @@ async function loadDashboard(silent = false) {
         html += `<div class="list-item">
           <div class="list-item-left">
             <div class="list-item-title">${desc}</div>
-            <div class="list-item-sub"><span class="cat-tag">${t.category}</span>${card !== 'Debit' ? ` · <span class="cat-tag">${card}</span>` : ''} · ${fmtDate(t.date)}</div>
+            <div class="list-item-sub"><span class="cat-tag">${t.category}</span>${card !== 'Debit' ? ` · <span class="cat-tag">${card}</span>` : ''}${autoTag(t)} · ${fmtDate(t.date)}</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
             <span class="amount-expense">${privVal('-' + fmt(t.amount))}</span>
@@ -913,7 +912,7 @@ function renderTxnList(txns) {
       html += `<div class="list-item">
         <div class="list-item-left">
           <div class="list-item-title">${desc}</div>
-          <div class="list-item-sub"><span class="cat-tag">${t.category}</span>${card !== 'Debit' ? ` · <span class="cat-tag">${card}</span>` : ''}</div>
+          <div class="list-item-sub"><span class="cat-tag">${t.category}</span>${card !== 'Debit' ? ` · <span class="cat-tag">${card}</span>` : ''}${autoTag(t)}</div>
         </div>
         <div class="list-item-right" style="display:flex;align-items:center;gap:6px">
           <span class="amount-expense">${privVal('-' + fmt(t.amount))}</span>
@@ -1067,7 +1066,7 @@ function openAddTxn() {
         <div class="field"><label>Description (optional)</label><input type="text" id="t-desc" placeholder="e.g. Grocery run, Netflix" oninput="debounceCat(this.value)"></div>
         <div class="field"><label>Category <span id="cat-hint" style="font-size:11px;color:var(--muted)"></span></label><select id="t-cat">${cats.map(c => `<option>${c}</option>`).join('')}</select></div>
         <div class="field"><label>Date</label><input type="date" id="t-date" value="${today}"></div>
-        <div class="field"><label>Card</label><select id="t-pm"><option>Debit</option><option>Capital One</option><option>Secure</option></select></div>
+        <div class="field"><label>Card</label><select id="t-pm">${cardOptions('Debit')}</select></div>
         <div class="modal-actions">
           <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
           <button class="btn btn-primary" onclick="submitTxn()">Add</button>
@@ -1117,7 +1116,7 @@ function openReAddTxn(amount, desc, category, pm) {
         <div class="field"><label>Description (optional)</label><input type="text" id="t-desc" placeholder="e.g. Grocery run, Netflix" oninput="debounceCat(this.value)" value="${desc}"></div>
         <div class="field"><label>Category <span id="cat-hint" style="font-size:11px;color:var(--muted)"></span></label><select id="t-cat">${cats.map(c => `<option${c===category?' selected':''}>${c}</option>`).join('')}</select></div>
         <div class="field"><label>Date</label><input type="date" id="t-date" value="${today}"></div>
-        <div class="field"><label>Card</label><select id="t-pm"><option${pm==='Debit'?' selected':''}>Debit</option><option${pm==='Capital One'?' selected':''}>Capital One</option><option${pm==='Secure'?' selected':''}>Secure</option></select></div>
+        <div class="field"><label>Card</label><select id="t-pm">${cardOptions(pm)}</select></div>
         <div class="modal-actions">
           <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
           <button class="btn btn-primary" onclick="submitTxn()">Add</button>
@@ -1136,7 +1135,7 @@ function openEditTxn(id, amount, desc, category, date, pm) {
         <div class="field"><label>Description (optional)</label><input type="text" id="te-desc" placeholder="e.g. Grocery run" value="${desc}"></div>
         <div class="field"><label>Category</label><select id="te-cat">${cats.map(c => `<option${c===category?' selected':''}>${c}</option>`).join('')}</select></div>
         <div class="field"><label>Date</label><input type="date" id="te-date" value="${date}"></div>
-        <div class="field"><label>Card</label><select id="te-pm"><option${pm==='Debit'?' selected':''}>Debit</option><option${pm==='Capital One'?' selected':''}>Capital One</option><option${pm==='Secure'?' selected':''}>Secure</option></select></div>
+        <div class="field"><label>Card</label><select id="te-pm">${cardOptions(pm)}</select></div>
         <div class="modal-actions">
           <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
           <button class="btn btn-primary" onclick="submitEditTxn('${id}')">Save</button>
@@ -1152,8 +1151,12 @@ async function submitEditTxn(id) {
   const d = document.getElementById('te-desc').value.trim();
   const pm = document.getElementById('te-pm').value;
   if (!amount || !date) { showToast('Enter amount and date', 'error'); return; }
-  const description = JSON.stringify({ d, pm });
   try {
+    // Keep the bank-feed link (src/x) and bill link when editing, so the feed never re-proposes it
+    const [old] = await api('GET', 'transactions', `id=eq.${id}&select=description`);
+    const prev = parseJSONSafe(old?.description);
+    const keep = {}; ['src', 'x', 'bill'].forEach(k => { if (prev[k] != null) keep[k] = prev[k]; });
+    const description = JSON.stringify({ ...keep, d, pm });
     _cardBalanceCache = null;
     await api('PATCH', 'transactions', `id=eq.${id}`, { amount, category, date, description });
     closeModal();

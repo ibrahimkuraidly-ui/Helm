@@ -9,8 +9,14 @@
 //       __trip_cost__   month = JSON {g,l,f,k}          limit_amount = planned cost
 //       __rollover__    month = rollover|<YYYY-MM>      limit_amount = surplus (one per cycle; unique key blocks double-apply)
 
-const CARD_NAMES = ['Capital One', 'Secure'];
-const DEFAULT_CARD_LIMITS = { 'Capital One': 7000, 'Secure': 1000 };
+const CARD_NAMES = ['Capital One', 'Secure', 'West Elm'];
+// West Elm's real limit is unknown; 1000 is a placeholder you can change in Settings.
+const DEFAULT_CARD_LIMITS = { 'Capital One': 7000, 'Secure': 1000, 'West Elm': 1000 };
+const PAY_METHODS = ['Debit', ...CARD_NAMES];
+function cardOptions(selected) { return PAY_METHODS.map(c => `<option${c === selected ? ' selected' : ''}>${c}</option>`).join(''); }
+// Rows the bank feed added (after Ibrahim approved them) carry src 'bank' or 'email' in their description JSON.
+function txnSource(t) { try { const o = JSON.parse(t.description || '{}'); return o && (o.src === 'bank' || o.src === 'email') ? o.src : null; } catch { return null; } }
+function autoTag(t) { const s = txnSource(t); return s ? ` · <span class="cat-tag auto-tag" title="${s === 'email' ? 'Added from a Venture X email alert' : 'Added from your bank feed'}">auto</span>` : ''; }
 const DEFAULT_TRIP_DATE = '2027-01-15';
 
 let _settings = null;
@@ -177,7 +183,7 @@ async function openSettings() {
               <div class="field" style="width:110px;margin-bottom:0"><label>Due day (1–31)</label><input type="number" id="set-due-${i}" min="1" max="31" step="1" inputmode="numeric" value="${s.cards[c].due_day || ''}" placeholder="—"></div>
             </div>
           </div>`).join('')}
-        <div class="hint-text">Cards show a warning badge at 30% of the limit or more.</div>
+        <div class="hint-text">Cards show a warning badge at 30% of the limit or more. West Elm's limit is a placeholder until you set it. Rows marked “auto” were added from your bank feed or Venture X alerts after you approved them.</div>
 
         <div class="settings-section-title">Month-end rollover</div>
         <div class="hint-text" style="margin-top:0">When a budget cycle ends (on the 25th), what's left of your income — including extra income you logged — can move into savings.</div>
@@ -329,7 +335,7 @@ function parseBillRow(row) {
     name: String(m.n || 'Bill'),
     day: day >= 1 && day <= 31 ? day : 1,
     cat: String(m.c || 'Other'),
-    card: ['Debit', 'Capital One', 'Secure'].includes(m.p) ? m.p : 'Debit',
+    card: PAY_METHODS.includes(m.p) ? m.p : 'Debit',
     amount: parseFloat(row.limit_amount) || 0,
     created: row.created_at ? new Date(row.created_at).toLocaleDateString('en-CA') : '2000-01-01',
     _k: m.k || '',
@@ -512,7 +518,7 @@ function openBillModal(id) {
           <div class="field" style="width:120px"><label>Due day (1–31)</label><input type="number" id="bill-day" min="1" max="31" step="1" inputmode="numeric" placeholder="1" value="${b ? b.day : ''}"></div>
         </div>
         <div class="field"><label>Budget category</label><select id="bill-cat">${cats.map(c => `<option${c === cat ? ' selected' : ''}>${escHtml(c)}</option>`).join('')}</select></div>
-        <div class="field"><label>Paid with</label><select id="bill-card">${['Debit', 'Capital One', 'Secure'].map(c => `<option${c === card ? ' selected' : ''}>${c}</option>`).join('')}</select></div>
+        <div class="field"><label>Paid with</label><select id="bill-card">${cardOptions(card)}</select></div>
         <div class="hint-text" style="margin-top:-6px">Due on the 29th–31st? Shorter months use their last day.</div>
         <div class="modal-actions">
           <button class="btn btn-secondary" onclick="openBillsManager()">Cancel</button>
