@@ -133,6 +133,24 @@ header { position: fixed; top: 0; left: 0; right: 0; height: var(--header-h); ba
 
 /* Chart */
 .chart-wrap { position: relative; height: 200px; margin: 8px 0; }
+.range-toggle { display: flex; gap: 2px; background: var(--bg-input); border-radius: 8px; padding: 3px; margin: 0 0 8px; }
+.range-toggle button {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 0;
+  border: none;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  background: none;
+  color: var(--muted);
+  -webkit-tap-highlight-color: transparent;
+}
+.range-toggle button.active { background: var(--bg-card); color: var(--text); }
+
 
 /* Category tag */
 .cat-tag { display: inline-block; padding: 2px 8px; background: var(--bg-input); border-radius: 10px; font-size: 11px; color: var(--muted); }
