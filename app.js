@@ -1752,6 +1752,7 @@ const PORTFOLIO_RANGES = ['1M', '3M', '6M', '1Y', 'YTD', 'All'];
 const PORTFOLIO_RANGE_KEY = 'helm-portfolio-range';
 const PORTFOLIO_CHART_MAX = 72;
 let _portfolioChartState = null;
+let _portfolioChartFocus = null;
 
 function readPortfolioRange() {
   const v = localStorage.getItem(PORTFOLIO_RANGE_KEY);
@@ -1827,12 +1828,28 @@ function thinPortfolioPoints(dates, totals, acctSeries, max = PORTFOLIO_CHART_MA
   };
 }
 
-function portfolioRangeChange(totals) {
-  if (!totals || totals.length < 2) return null;
-  const first = totals[0], last = totals[totals.length - 1];
+function portfolioRangeChange(values) {
+  const nums = (values || []).filter(v => v != null && Number.isFinite(Number(v)));
+  if (nums.length < 2) return null;
+  const first = nums[0], last = nums[nums.length - 1];
   const delta = last - first;
   const pct = first !== 0 ? (delta / first) * 100 : null;
   return { delta, pct, first, last };
+}
+
+function isolatePortfolioSeries(dates, values) {
+  const d = [], v = [];
+  for (let i = 0; i < (dates || []).length; i++) {
+    if (values[i] != null && Number.isFinite(Number(values[i]))) { d.push(dates[i]); v.push(values[i]); }
+  }
+  return { dates: d, values: v };
+}
+
+function setPortfolioChartFocus(id) {
+  if (!id || id === 'total') _portfolioChartFocus = null;
+  else if (_portfolioChartFocus === id) _portfolioChartFocus = null;
+  else _portfolioChartFocus = id;
+  renderPortfolioChart();
 }
 
 function portfolioChartLabel(d, range) {
@@ -1852,16 +1869,46 @@ function renderPortfolioChart() {
   if (!st) return;
   const range = readPortfolioRange();
   const start = portfolioRangeStart(range, st.todayStr);
-  let sliced = slicePortfolioSeries(st.dates, st.totals, st.acctSeries, start);
+  const sliced = slicePortfolioSeries(st.dates, st.totals, st.acctSeries, start);
+  const focusId = _portfolioChartFocus;
+  const focusAcct = focusId
+    ? ((st.acctSeries || []).find(a => a.id === focusId) || (st.accounts || []).find(a => a.id === focusId))
+    : null;
+  const titleEl = document.getElementById('portfolio-chart-title');
   const changeEl = document.getElementById('portfolio-range-change');
   const wrap = document.getElementById('invest-chart-wrap');
   const empty = document.getElementById('invest-chart-empty');
+  if (titleEl) titleEl.textContent = focusAcct ? focusAcct.name : 'Portfolio Value';
   document.querySelectorAll('#portfolio-range-picker button').forEach(b => {
     const on = b.dataset.range === range;
     b.classList.toggle('active', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   });
-  const ch = portfolioRangeChange(sliced.totals);
+  document.querySelectorAll('#portfolio-chart-focus button').forEach(b => {
+    const on = (!focusId && b.dataset.focus === 'total') || b.dataset.focus === focusId;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('.portfolio-acct-card').forEach(c => {
+    c.classList.toggle('selected', !!focusId && c.dataset.accountId === focusId);
+  });
+
+  let seriesDates, seriesValues, seriesLabel, seriesColor;
+  if (focusAcct) {
+    const raw = (sliced.acctSeries || []).find(a => a.id === focusAcct.id);
+    const iso = isolatePortfolioSeries(sliced.dates, raw ? raw.values : []);
+    seriesDates = iso.dates;
+    seriesValues = iso.values;
+    seriesLabel = focusAcct.name;
+    seriesColor = '#3b82f6';
+  } else {
+    seriesDates = sliced.dates;
+    seriesValues = sliced.totals;
+    seriesLabel = 'Total';
+    seriesColor = '#22c55e';
+  }
+
+  const ch = portfolioRangeChange(seriesValues);
   if (changeEl) {
     if (!ch) {
       changeEl.textContent = '';
@@ -1873,7 +1920,7 @@ function renderPortfolioChart() {
       changeEl.style.color = ch.delta > 0 ? 'var(--green)' : ch.delta < 0 ? 'var(--red)' : 'var(--muted)';
     }
   }
-  if (!sliced.dates || sliced.dates.length < 2) {
+  if (!seriesDates || seriesDates.length < 2) {
     if (_investChart) { _investChart.destroy(); _investChart = null; }
     if (wrap) wrap.style.display = 'none';
     if (empty) empty.style.display = '';
@@ -1881,36 +1928,27 @@ function renderPortfolioChart() {
   }
   if (wrap) wrap.style.display = '';
   if (empty) empty.style.display = 'none';
-  sliced = thinPortfolioPoints(sliced.dates, sliced.totals, sliced.acctSeries);
+  const thinned = thinPortfolioPoints(seriesDates, seriesValues, []);
   const canvas = document.getElementById('invest-chart');
   if (!canvas) return;
   if (_investChart) { _investChart.destroy(); _investChart = null; }
-  const ACCT_COLORS = ['#3b82f6','#f97316','#a855f7','#ec4899','#06b6d4','#eab308','#ef4444','#6366f1'];
-  const acctDatasets = (sliced.acctSeries || []).map((a, i) => {
-    if (!a.values.some(v => v != null)) return null;
-    const color = ACCT_COLORS[i % ACCT_COLORS.length];
-    return { label: a.name, data: a.values, borderColor: color, backgroundColor: 'transparent',
-             tension: 0.3, fill: false, pointRadius: 0, pointHoverRadius: 4, borderWidth: 1.5 };
-  }).filter(Boolean);
-  const showAcctLines = acctDatasets.length >= 2;
   _investChart = new Chart(canvas.getContext('2d'), {
     type: 'line',
     data: {
-      labels: sliced.dates.map(d => portfolioChartLabel(d, range)),
-      datasets: [
-        ...(showAcctLines ? acctDatasets : []),
-        { label: 'Total', data: sliced.totals, borderColor: '#22c55e',
-          backgroundColor: 'rgba(34,197,94,0.1)', tension: 0.3, fill: true,
-          pointRadius: 0, pointHoverRadius: 4, borderWidth: showAcctLines ? 2.5 : 2 },
-      ],
+      labels: thinned.dates.map(d => portfolioChartLabel(d, range)),
+      datasets: [{
+        label: seriesLabel,
+        data: thinned.totals,
+        borderColor: seriesColor,
+        backgroundColor: seriesColor === '#22c55e' ? 'rgba(34,197,94,0.1)' : 'rgba(59,130,246,0.1)',
+        tension: 0.3, fill: true,
+        pointRadius: 0, pointHoverRadius: 4, borderWidth: 2,
+      }],
     },
     options: {
       responsive: true, maintainAspectRatio: false,
       plugins: {
-        legend: {
-          display: showAcctLines,
-          labels: { color: '#94a3b8', font: { size: 10 }, boxWidth: 12, padding: 8 },
-        },
+        legend: { display: false },
         tooltip: { callbacks: { label: c => (c.dataset.label ? c.dataset.label + ': ' : '') + (_privacyMode ? '••••' : '$' + c.parsed.y.toLocaleString()) } },
       },
       scales: {
@@ -2061,11 +2099,14 @@ async function loadPortfolio(silent = false) {
       const rangeBtns = PORTFOLIO_RANGES.map(k =>
         `<button type="button" role="tab" data-range="${k}" class="${k === rangeSel ? 'active' : ''}" aria-selected="${k === rangeSel ? 'true' : 'false'}" onclick="setPortfolioRange('${k}')">${k}</button>`
       ).join('');
+      const focusBtns = `<button type="button" role="tab" data-focus="total" class="active" aria-selected="true" onclick="setPortfolioChartFocus('total')">Total</button>` +
+        accounts.map(a => `<button type="button" role="tab" data-focus="${a.id}" aria-selected="false" onclick="setPortfolioChartFocus('${a.id}')">${escHtml(a.name)}</button>`).join('');
       html += `<div class="card" id="portfolio-chart-card">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;margin-bottom:8px">
-          <div class="card-title" style="margin-bottom:0">Portfolio Value</div>
+          <div class="card-title" id="portfolio-chart-title" style="margin-bottom:0">Portfolio Value</div>
           <div id="portfolio-range-change" style="font-size:13px;font-weight:700;text-align:right;line-height:1.2"></div>
         </div>
+        <div class="chart-focus-row" id="portfolio-chart-focus" role="tablist" aria-label="Chart series">${focusBtns}</div>
         <div class="range-toggle" id="portfolio-range-picker" role="tablist" aria-label="Portfolio time range">${rangeBtns}</div>
         <div class="chart-wrap" id="invest-chart-wrap"><canvas id="invest-chart"></canvas></div>
         <div id="invest-chart-empty" class="hint-text" style="display:none;text-align:center;padding:36px 12px">Not enough history yet</div>
@@ -2097,7 +2138,7 @@ async function loadPortfolio(silent = false) {
         const liveLine = (isCrypto && live && !live.missing)
           ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">Live${live.change != null ? ` · <span style="color:${live.change>=0?'var(--green)':'var(--red)'}">${live.change>=0?'+':''}${privVal(fmt(live.change))} today</span>` : ''}</div>`
           : `<div style="font-size:11px;color:var(--muted);margin-top:2px">Updated ${lastDate}</div>`;
-        html += `<div class="card">
+        html += `<div class="card portfolio-acct-card" data-account-id="${a.id}" onclick="if(!event.target.closest('button'))setPortfolioChartFocus('${a.id}')">
           <div style="display:flex;justify-content:space-between;align-items:flex-start">
             <div>
               <div style="font-size:16px;font-weight:700">${escHtml(a.name)}</div>
@@ -2133,10 +2174,12 @@ async function loadPortfolio(silent = false) {
         });
         return { id: a.id, name: a.name, values };
       }).filter(a => a.values.some(v => v != null));
-      _portfolioChartState = { dates: chartDates, totals: chartTotals, acctSeries, todayStr };
+      _portfolioChartFocus = null;
+      _portfolioChartState = { dates: chartDates, totals: chartTotals, acctSeries, accounts: accounts.map(a => ({ id: a.id, name: a.name })), todayStr };
       renderPortfolioChart();
     } else {
       _portfolioChartState = null;
+      _portfolioChartFocus = null;
     }
   } catch (e) {
     el.innerHTML = `<div class="empty-state"><div class="empty-state-text">Error loading</div></div>`;
