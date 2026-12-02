@@ -580,8 +580,8 @@ async function deleteBill(id) {
 function goalTrip(g) {
   const s = _settings || normalizeSettings(null);
   if (s.trips[g.id]) return s.trips[g.id];
-  // Limbo is the Lebanon trip fund — on by default until changed
-  if (/limbo/i.test(g.name || '')) return { on: true, date: DEFAULT_TRIP_DATE, name: 'Lebanon' };
+  // The Lebanon trip fund (named Limbo, now "Lebanon trip") is on by default until changed
+  if (/limbo|lebanon/i.test(g.name || '')) return { on: true, date: DEFAULT_TRIP_DATE, name: 'Lebanon' };
   return null;
 }
 
