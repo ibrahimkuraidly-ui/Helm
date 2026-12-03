@@ -4018,7 +4018,7 @@ function showRestTimer(secs = 90) {
     el.id = 'rest-timer';
     document.body.appendChild(el);
   }
-  el.style.cssText = 'position:fixed;bottom:80px;left:50%;transform:translateX(-50%);z-index:10000;background:var(--bg-card);border:1px solid var(--border);border-radius:16px;padding:12px 20px;display:flex;align-items:center;gap:16px;box-shadow:0 4px 24px rgba(0,0,0,0.4);white-space:nowrap;';
+  el.style.cssText = 'position:fixed;bottom:80px;left:50%;transform:translateX(-50%);z-index:10000;background:var(--bg-popover);border:1px solid var(--border);border-radius:16px;padding:12px 20px;display:flex;align-items:center;gap:16px;box-shadow:0 4px 24px rgba(0,0,0,0.4);white-space:nowrap;';
   let remaining = secs;
   function tick() {
     if (remaining < 0) {
