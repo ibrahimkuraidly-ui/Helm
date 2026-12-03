@@ -373,14 +373,23 @@ function nextMonth(ym) {
   return `${ny}-${String(nm).padStart(2, '0')}`;
 }
 
-function showToast(msg, type = 'info') {
+function showToast(msg, type = 'info', opts = {}) {
   const c = document.getElementById('toast-container');
   const icons = { success: '✓', error: '✗', info: 'ℹ' };
   const t = document.createElement('div');
   t.className = `toast ${type}`;
   t.innerHTML = `<span>${icons[type] || icons.info}</span><span>${msg}</span>`;
+  if (opts.action && opts.onAction) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'toast-action';
+    b.id = opts.actionId || 'toast-action';
+    b.textContent = opts.action;
+    b.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); if (t.parentNode) t.remove(); opts.onAction(); };
+    t.appendChild(b);
+  }
   c.appendChild(t);
-  setTimeout(() => { if (t.parentNode) t.remove(); }, 3000);
+  setTimeout(() => { if (t.parentNode) t.remove(); }, opts.ms || 3000);
 }
 
 function closeModal() { document.getElementById('modal-root').innerHTML = ''; }
@@ -979,7 +988,8 @@ async function loadTransactions(silent = false) {
         <div class="stat-card"><div class="stat-label">Spent</div><div class="stat-value red">${privVal(fmtS(totalSpent))}</div></div>
         <div class="stat-card" style="cursor:pointer" onclick="openAddIncome()"><div class="stat-label">Income</div><div class="stat-value green">${totalIncome > 0 ? privVal(fmtS(totalIncome)) : '+ Log'}</div></div>
         <div class="stat-card"><div class="stat-label">Remaining</div><div class="stat-value ${remaining != null && remaining >= 0 ? 'green' : 'red'}">${remaining != null ? privVal(fmtS(remaining)) : '—'}</div></div>
-      </div>`;
+      </div>
+      <button type="button" id="per-diem-btn" class="btn per-diem-btn" onclick="logPerDiem()"${_perDiemBusy ? ' disabled' : ''}>Per Diem +$142</button>`;
 
     if (chartEntries.length > 0) {
       html += `<div class="card" style="margin-bottom:12px">
@@ -1174,6 +1184,8 @@ function openAddIncome() {
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal">
         <div class="modal-title">Log Income</div>
+        <button type="button" id="per-diem-modal-btn" class="btn per-diem-btn" onclick="logPerDiem()"${_perDiemBusy ? ' disabled' : ''}>Per Diem +$142</button>
+        <div class="per-diem-or">or log other income</div>
         <div class="field"><label>Amount</label><input type="number" id="inc-txn-amount" placeholder="0.00" step="0.01" min="0" inputmode="decimal"></div>
         <div class="field"><label>Description (optional)</label><input type="text" id="inc-txn-desc" placeholder="e.g. Paycheck, Freelance"></div>
         <div class="field"><label>Date</label><input type="date" id="inc-txn-date" value="${today}"></div>
@@ -1183,6 +1195,54 @@ function openAddIncome() {
         </div>
       </div>
     </div>`;
+}
+
+const PER_DIEM_AMOUNT = 142;
+let _perDiemBusy = false;
+let _perDiemUnlockTimer = null;
+
+function _setPerDiemBusy(on) {
+  _perDiemBusy = on;
+  document.querySelectorAll('.per-diem-btn').forEach(b => { b.disabled = on; });
+}
+
+async function logPerDiem() {
+  if (_perDiemBusy) return;
+  _setPerDiemBusy(true);
+  if (_perDiemUnlockTimer) clearTimeout(_perDiemUnlockTimer);
+  _perDiemUnlockTimer = setTimeout(() => _setPerDiemBusy(false), 2000);
+  try {
+    const rows = await api('POST', 'transactions', '', {
+      user_id: currentUserId,
+      type: 'income',
+      amount: PER_DIEM_AMOUNT,
+      category: 'Income',
+      date: localToday(),
+      description: JSON.stringify({ d: 'Per Diem', pm: 'Debit' }),
+    });
+    const id = Array.isArray(rows) && rows[0] && rows[0].id;
+    closeModal();
+    delete _tabLastLoad['dashboard'];
+    delete _tabLastLoad['budget'];
+    loadTransactions(true);
+    showToast('Per Diem $142 logged', 'success', {
+      action: 'Undo',
+      actionId: 'toast-undo',
+      ms: 5000,
+      onAction: () => undoPerDiem(id),
+    });
+  } catch (e) { showToast(e.message, 'error'); }
+}
+
+async function undoPerDiem(id) {
+  if (!id) return;
+  try {
+    await api('DELETE', 'transactions', `id=eq.${id}`);
+    delete _tabLastLoad['dashboard'];
+    delete _tabLastLoad['budget'];
+    showToast('Per Diem undone', 'info');
+    loadTransactions(true);
+  } catch (e) { showToast(e.message, 'error'); }
 }
 
 async function submitIncomeTxn() {
