@@ -1,53 +1,100 @@
 @font-face {
-  font-family: Inter;
-  src: url('fonts/inter-variable.woff2') format('woff2-variations'),
-       url('fonts/inter-variable.woff2') format('woff2');
-  font-weight: 100 900;
+  font-family: Rajdhani;
+  src: url('fonts/rajdhani-500-normal.woff2') format('woff2');
+  font-weight: 500;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
-  font-family: Inter;
-  src: url('fonts/inter-italic-variable.woff2') format('woff2-variations'),
-       url('fonts/inter-italic-variable.woff2') format('woff2');
-  font-weight: 100 900;
-  font-style: italic;
+  font-family: Rajdhani;
+  src: url('fonts/rajdhani-600-normal.woff2') format('woff2');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: Rajdhani;
+  src: url('fonts/rajdhani-700-normal.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Barlow Condensed';
+  src: url('fonts/barlow-condensed-600-normal.woff2') format('woff2');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Barlow Condensed';
+  src: url('fonts/barlow-condensed-700-normal.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
   font-display: swap;
 }
 
+/* Helm theme: Carbon
+   Matte black + graphite, sharp 4px corners, thin steel borders,
+   one electric-orange accent. UI: Rajdhani. Display: Barlow Condensed.
+   Colors: bg #0B0B0D, card #161618, steel #8A8F98, accent #FF4D15,
+   text #F3F4F6, muted #8B8E94, green #3DDC84, red #FF4D4D. */
 :root {
-  --bg: #0b0d16;
-  --bg-card: #1a1d2e; /* solid fallback; translucent glass when backdrop-filter is supported */
-  --bg-popover: #1a1d33; /* opaque surfaces that sit over page text */
-  --bg-input: #222536;
-  --header-bg: #141624;
-  --border: rgba(255, 255, 255, 0.16);
-  --accent: #8b9cff;
-  --on-accent: #0b0d16;
-  --green: #34d399;
-  --orange: #fb923c;
-  --red: #f87171;
-  --yellow: #fbbf24;
-  --text: #f7f8fc;
-  --muted: #aeb3c6;
-  --accent-glow: rgba(139, 156, 255, 0.5);
-  --accent-glow-soft: rgba(139, 156, 255, 0.18);
-  --accent-soft: rgba(139, 156, 255, 0.14);
-  --green-soft: rgba(52, 211, 153, 0.14);
-  --green-border: rgba(52, 211, 153, 0.38);
-  --yellow-soft: rgba(251, 191, 36, 0.14);
-  --red-soft: rgba(248, 113, 113, 0.14);
-  --red-border: rgba(248, 113, 113, 0.32);
-  --orange-soft: rgba(251, 146, 60, 0.12);
-  --nw-1: rgba(255, 255, 255, 0.08);
-  --nw-2: rgba(139, 156, 255, 0.12);
-  --overlay: rgba(8, 10, 18, 0.82);
-  --chart-tick: #aeb3c6;
-  --chart-grid: rgba(255, 255, 255, 0.08);
-  --chart-line: #b0bbff;
-  --chart-fill: rgba(139, 156, 255, 0.16);
-  --chart-line-up: #34d399;
-  --chart-fill-up: rgba(52, 211, 153, 0.12);
+  --bg: #0b0b0d;
+  --bg-card: #161618;
+  --bg-popover: #1c1c1f; /* opaque surfaces that sit over page text */
+  --bg-input: #101012;
+  --header-bg: #111113;
+  --border: #6e737c;
+  --accent: #ff4d15;
+  --on-accent: #0b0b0d;
+  --green: #3ddc84;
+  --orange: #ff4d15;
+  --red: #ff4d4d;
+  --yellow: #f5c518;
+  --text: #f3f4f6;
+  --muted: #8b8e94;
+  --accent-glow: rgba(255, 77, 21, 0.45);
+  --accent-glow-soft: rgba(255, 77, 21, 0.16);
+  --accent-soft: rgba(255, 77, 21, 0.14);
+  --green-soft: rgba(61, 220, 132, 0.12);
+  --green-border: rgba(61, 220, 132, 0.4);
+  --yellow-soft: rgba(245, 197, 24, 0.12);
+  --red-soft: rgba(255, 77, 77, 0.12);
+  --red-border: rgba(255, 77, 77, 0.4);
+  --orange-soft: rgba(255, 77, 21, 0.12);
+  --nw-1: #161618;
+  --nw-2: #1a1a1d;
+  --overlay: rgba(0, 0, 0, 0.82);
+  --chart-tick: #8b8e94;
+  --chart-grid: rgba(138, 143, 152, 0.22);
+  --chart-line: #ff4d15;
+  --chart-fill: rgba(255, 77, 21, 0.12);
+  --chart-line-up: #3ddc84;
+  --chart-fill-up: rgba(61, 220, 132, 0.1);
+  --font: Rajdhani, 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Barlow Condensed', Rajdhani, sans-serif;
+  --radius: 4px;
+  --radius-sm: 4px;
+  --radius-chip: 4px;
+  --radius-fab: 4px;
+  --radius-bar: 1px;
+  --card-border: 1px solid #5c616a;
+  --card-shadow: none;
+  --btn-shadow: none;
+  --fab-shadow: none;
+  --icon-shadow: none;
+  --nav-border-color: #3a3d44;
+  --nav-shadow: inset 0 -2px 0 #ff4d15;
+  --logo-color: #ff4d15;
+  --nw-bg: #161618;
+  --nw-shadow: none;
+  --nw-tracking: 0.01em;
+  --nw-size: 36px;
+  --nw-weight: 700;
+  --chip-active-bg: #0b0b0d;
+  --chip-active-color: #ff4d15;
+  --chart-glow: none;
   --header-h: 52px;
   --tabbar-h: 56px;
   color-scheme: dark;
@@ -55,27 +102,13 @@
 
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
 body {
-  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  font-family: var(--font);
   background: var(--bg);
   color: var(--text);
+  font-weight: 600;
   min-height: 100vh;
   overflow-x: hidden;
 }
-/* Fixed orbs so the glass cards have something to blur; avoids iOS issues with background-attachment: fixed */
-body::before {
-  content: '';
-  position: fixed;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background:
-    radial-gradient(ellipse 90% 55% at 12% -6%, rgba(150, 140, 255, 0.58), transparent 58%),
-    radial-gradient(ellipse 75% 50% at 100% 28%, rgba(70, 140, 255, 0.4), transparent 55%),
-    radial-gradient(ellipse 80% 48% at -8% 62%, rgba(180, 100, 255, 0.36), transparent 55%),
-    radial-gradient(ellipse 60% 40% at 85% 95%, rgba(80, 90, 220, 0.32), transparent 55%),
-    var(--bg);
-}
-
 /* Login */
 .login-screen { display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 16px; }
 .login-card { background: var(--bg-card); border-radius: 16px; padding: 32px 24px; width: 100%; max-width: 360px; border: 1px solid var(--border); }
@@ -264,8 +297,8 @@ header { position: fixed; top: 0; left: 0; right: 0; height: var(--header-h); ba
 /* App switcher dropdown */
 .app-switcher { position: fixed; top: var(--header-h); left: 8px; background: var(--bg-popover); border: 1px solid var(--border); border-radius: 10px; z-index: 180; padding: 4px; display: flex; flex-direction: row; gap: 2px; box-shadow: 0 8px 24px rgba(0,0,0,0.5); backdrop-filter: none; -webkit-backdrop-filter: none; }
 .app-switch-opt { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; background: none; border: none; border-radius: 7px; color: var(--muted); font-size: 17px; font-weight: 800; cursor: pointer; }
-.app-switch-opt:hover { background: #252848; }
-.app-switch-opt.active { color: var(--accent); background: #2a3158; }
+.app-switch-opt:hover { background: var(--bg-input); }
+.app-switch-opt.active { color: var(--accent); background: var(--accent-soft); }
 
 /* Privacy button */
 #header-right { display: flex; align-items: center; flex-shrink: 0; }
@@ -345,34 +378,6 @@ input.wk-tap, select.wk-tap { min-height: 44px; font-size: 16px; }
 .wk-day { min-width: 44px; }
 
 
-/* Glass: translucent surfaces + blur when supported; solid tokens above are the fallback */
-@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  :root {
-    --bg-card: rgba(255, 255, 255, 0.11);
-    --bg-input: rgba(255, 255, 255, 0.10);
-    --header-bg: rgba(12, 14, 24, 0.46);
-    --overlay: rgba(8, 10, 18, 0.55);
-  }
-  header, .tab-bar {
-    backdrop-filter: blur(28px) saturate(1.5);
-    -webkit-backdrop-filter: blur(28px) saturate(1.5);
-  }
-  .card, .stat-card, .login-card, .nw-banner,
-  .range-toggle, .type-toggle {
-    backdrop-filter: blur(28px) saturate(1.65);
-    -webkit-backdrop-filter: blur(28px) saturate(1.65);
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.24);
-  }
-  .per-diem-btn {
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
-  }
-  .modal-overlay {
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-  }
-}
-
 /* Toasts sit over page content — keep them opaque so labels underneath don't bleed through */
 .toast {
   background: var(--bg-popover);
@@ -383,6 +388,90 @@ input.wk-tap, select.wk-tap { min-height: 44px; font-size: 16px; }
 
 /* Workout rest timer is also a floating overlay */
 #rest-timer {
+  background: var(--bg-popover);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Carbon typography and shape (matches theme-previews/round3/carbon.css) */
+html, body { font-family: var(--font); background: #0b0b0d; color: var(--text); font-weight: 600; }
+.logo-text, .login-logo .logo-text, .section-title, .nw-label, .card-title,
+.stat-label, .nw-value, .modal-title, .settings-section-title {
+  font-family: var(--font-display);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 700;
+}
+.logo-text { font-size: 20px; letter-spacing: 0.16em; }
+.daily-quote { font-family: var(--font); font-style: normal; letter-spacing: 0.02em; text-transform: none; }
+.nw-label { font-size: 10px; letter-spacing: 0.16em; }
+.tab, .btn, .login-btn, .per-diem-btn, .range-toggle button, .chart-focus-row button,
+.month-label, .logout-btn {
+  font-family: var(--font-display);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-weight: 700;
+}
+.tab { font-size: 8px; }
+.stat-value, .amount-income, .amount-expense, .txn-filter-total {
+  font-family: var(--font-display);
+  letter-spacing: 0.04em;
+  font-weight: 700;
+}
+.per-diem-btn { background: transparent; color: var(--green); border: 1px solid var(--green-border); font-weight: 700; }
+.wk-mg-btn.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+
+/* Cohesive 4px radius system across cards, chips, buttons, inputs, nav. */
+.card, .stat-card, .login-card, .nw-banner, .trip-box,
+.range-toggle, .type-toggle, .txn-search-input, .txn-cat-select,
+.wk-list-btn, .wk-picklist, .ex-autocomplete, .app-switcher,
+.toast, .login-field input, .field input, .field select, .field textarea {
+  border-radius: var(--radius);
+  background: var(--bg-card);
+  border: var(--card-border);
+  box-shadow: var(--card-shadow);
+}
+.range-toggle, .type-toggle { background: var(--bg-input); }
+.txn-search-input, .txn-cat-select, .field input, .field select, .field textarea,
+.login-field input { background: var(--bg-input); }
+.btn, .btn-sm, .login-btn, .logout-btn, .per-diem-btn,
+.range-toggle button, .type-toggle button,
+.app-switch-opt, .logo-icon, .logo-icon-img, .login-logo-icon,
+.txn-search-clear {
+  border-radius: var(--radius-sm);
+}
+.badge, .cat-tag, .chart-focus-row button, .wk-mg-btn {
+  border-radius: var(--radius-chip);
+}
+.fab { border-radius: var(--radius-fab); box-shadow: var(--fab-shadow); }
+.modal { border-radius: var(--radius) var(--radius) 0 0; background: var(--bg-popover); border: none; box-shadow: none; }
+header, .tab-bar {
+  background: var(--header-bg);
+  border-color: var(--nav-border-color);
+  box-shadow: var(--nav-shadow, none);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.app-switch-opt:hover { background: var(--bg-input); }
+.app-switch-opt.active { color: var(--accent); background: var(--accent-soft); }
+.btn-primary, .login-btn { background: var(--accent); color: var(--on-accent); box-shadow: var(--btn-shadow); }
+.btn-secondary { background: var(--bg-input); color: var(--text); border: 1px solid var(--border); }
+.logo-icon, .logo-icon-img, .login-logo-icon { box-shadow: var(--icon-shadow); }
+.logo-text, .tab.active { color: var(--logo-color, var(--accent)); }
+.nw-banner { background: var(--nw-bg, var(--bg-card)); }
+.nw-value { color: var(--text); text-shadow: var(--nw-shadow, none); letter-spacing: var(--nw-tracking, -0.03em); font-size: var(--nw-size, 34px); font-weight: var(--nw-weight, 800); }
+.chart-wrap { filter: var(--chart-glow, none); }
+.progress-bar, .progress-fill { border-radius: var(--radius-bar, 2px); }
+.chart-focus-row button.active { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
+.range-toggle button.active { background: var(--chip-active-bg, var(--bg-card)); color: var(--chip-active-color, var(--text)); }
+
+.card, .stat-card, .nw-banner { box-shadow: inset 0 1px 0 rgba(200, 205, 210, 0.12); }
+
+header { box-shadow: inset 0 -2px 0 #ff4d15; border-bottom-color: #3a3d44; }
+.tab-bar { box-shadow: inset 0 2px 0 #ff4d15; border-top-color: #3a3d44; }
+
+/* Popovers and toasts stay solid so page text cannot show through */
+.modal, .app-switcher, .toast, #rest-timer, .wk-picklist, .ex-autocomplete {
   background: var(--bg-popover);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
