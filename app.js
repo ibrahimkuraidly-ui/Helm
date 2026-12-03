@@ -290,6 +290,10 @@ async function _apiRequest(method, table, query = '', body = null) {
 function localToday() { return new Date().toLocaleDateString('en-CA'); }
 
 function fmt(n)      { return '$' + Math.abs(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function cssVar(name, fallback) {
+  const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return v || fallback;
+}
 function fmtS(n)     { return '$' + Math.abs(n || 0).toLocaleString('en-US', { maximumFractionDigits: 0 }); }
 function fmtDate(d)  { return new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }); }
 function pct(a, b)   { return b ? Math.min(100, Math.round((a / b) * 100)) : 0; }
@@ -1963,12 +1967,12 @@ function renderPortfolioChart() {
     seriesDates = iso.dates;
     seriesValues = iso.values;
     seriesLabel = focusAcct.name;
-    seriesColor = '#3b82f6';
+    seriesColor = cssVar('--chart-line', '#b0bbff');
   } else {
     seriesDates = sliced.dates;
     seriesValues = sliced.totals;
     seriesLabel = 'Total';
-    seriesColor = '#22c55e';
+    seriesColor = cssVar('--chart-line', '#b0bbff');
   }
 
   const ch = portfolioRangeChange(seriesValues);
@@ -2003,7 +2007,7 @@ function renderPortfolioChart() {
         label: seriesLabel,
         data: thinned.totals,
         borderColor: seriesColor,
-        backgroundColor: seriesColor === '#22c55e' ? 'rgba(34,197,94,0.1)' : 'rgba(59,130,246,0.1)',
+        backgroundColor: cssVar('--chart-fill', 'rgba(139,156,255,0.16)'),
         tension: 0.3, fill: true,
         pointRadius: 0, pointHoverRadius: 4, borderWidth: 2,
       }],
@@ -2015,8 +2019,8 @@ function renderPortfolioChart() {
         tooltip: { callbacks: { label: c => (c.dataset.label ? c.dataset.label + ': ' : '') + (_privacyMode ? '••••' : '$' + c.parsed.y.toLocaleString()) } },
       },
       scales: {
-        x: { ticks: { color: '#94a3b8', font: { size: 10 }, autoSkip: true, maxTicksLimit: 6 }, grid: { color: '#2e3347' } },
-        y: { ticks: { color: '#94a3b8', font: { size: 10 }, callback: v => _privacyMode ? '••••' : '$' + v.toLocaleString() }, grid: { color: '#2e3347' } },
+        x: { ticks: { color: cssVar('--chart-tick', '#aeb3c6'), font: { size: 10 }, autoSkip: true, maxTicksLimit: 6 }, grid: { color: cssVar('--chart-grid', 'rgba(255,255,255,0.08)') } },
+        y: { ticks: { color: cssVar('--chart-tick', '#aeb3c6'), font: { size: 10 }, callback: v => _privacyMode ? '••••' : '$' + v.toLocaleString() }, grid: { color: cssVar('--chart-grid', 'rgba(255,255,255,0.08)') } },
       }
     }
   });
@@ -3398,7 +3402,7 @@ async function loadWorkout(silent = false) {
       { label: 'Cardio', done: weekHasCardio },
       { label: 'Bodyweight', done: weekHasBodyweight },
     ].map(({ label, done }) =>
-      `<span style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:20px;font-size:11px;font-weight:600;border:1px solid ${done ? 'transparent' : 'var(--border)'};background:${done ? 'rgba(34,197,94,0.12)' : 'var(--bg)'};color:${done ? 'var(--green)' : 'var(--muted)'};white-space:nowrap">${done ? '✓ ' : ''}${label}</span>`
+      `<span style="display:inline-flex;align-items:center;padding:4px 10px;border-radius:20px;font-size:11px;font-weight:600;border:1px solid ${done ? 'transparent' : 'var(--border)'};background:${done ? 'var(--green-soft)' : 'var(--bg)'};color:${done ? 'var(--green)' : 'var(--muted)'};white-space:nowrap">${done ? '✓ ' : ''}${label}</span>`
     ).join('');
     const weekCoverageCard = `<div class="card">
       <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600;margin-bottom:10px">This Week</div>
@@ -4259,7 +4263,7 @@ async function _loadWorkoutAnalysisPage(el) {
       const volChange  = data.prior.vol > 0 ? Math.round(((data.recent.vol / data.prior.vol) - 1) * 100) : null;
       const wLabel     = data.recent.maxW > 0 ? `${data.recent.maxW}lb max` : '';
       const volLabel   = volChange !== null ? `${volChange >= 0 ? '+' : ''}${volChange}% vol` : '';
-      const prBadge    = isPR ? ' <span style="color:#f97316;font-weight:700">★ PR</span>' : '';
+      const prBadge    = isPR ? ' <span style="color:var(--orange);font-weight:700">★ PR</span>' : '';
 
       progressHTML += `<div class="list-item">
         <div class="list-item-left">
