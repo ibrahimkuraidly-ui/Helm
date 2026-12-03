@@ -1,6 +1,6 @@
-const CACHE = 'helm-v23';
+const CACHE = 'helm-v24';
 // Only pre-cache the static shell — NOT app.js/style.css so updates are instant
-const SHELL = ['./', './index.html', './manifest.json', './icon.svg', './fonts/rajdhani-500-normal.woff2', './fonts/rajdhani-600-normal.woff2', './fonts/rajdhani-700-normal.woff2', './fonts/barlow-condensed-600-normal.woff2', './fonts/barlow-condensed-700-normal.woff2'];
+const SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png', './fonts/rajdhani-500-normal.woff2', './fonts/rajdhani-600-normal.woff2', './fonts/rajdhani-700-normal.woff2', './fonts/barlow-condensed-600-normal.woff2', './fonts/barlow-condensed-700-normal.woff2'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)));
