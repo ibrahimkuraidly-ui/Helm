@@ -3055,10 +3055,12 @@ function detectMuscleGroup(name) {
   const n = name.toLowerCase();
   if (['bench', 'chest fly', 'chest flye', 'incline press', 'decline press', 'pec', 'cable fly', 'cable flye'].some(k => n.includes(k))) return 'Chest';
   if (['skull', 'tricep', 'pushdown', 'push down', 'close grip', 'overhead extension', 'cable extension', 'kickback'].some(k => n.includes(k))) return 'Triceps';
+  // Leg-curl variants must win over the generic "curl" → Biceps rule.
+  if (n.includes('curl') && (/\blegs?\b/.test(n) || n.includes('hamstring') || n.includes('nordic') || n.includes('lying curl') || n.includes('prone curl'))) return 'Legs';
   if (['curl', 'bicep', 'hammer', 'preacher', 'concentration'].some(k => n.includes(k))) return 'Biceps';
   if (['lateral raise', 'shoulder press', 'military press', 'overhead press', 'ohp', 'front raise', 'shrug', 'face pull', 'arnold', 'upright row'].some(k => n.includes(k))) return 'Shoulders';
   if (['pulldown', 'pull-up', 'pullup', 'pull up', 'chin-up', 'chinup', 'chin up', 'row', 'deadlift', 'rdl', 'rear delt', 'dead hang', 'deadhang'].some(k => n.includes(k))) return 'Back';
-  if (['squat', 'lunge', 'leg press', 'leg curl', 'leg extension', 'calf', 'hip thrust', 'glute', 'step up', 'bulgarian', 'split squat', 'sumo'].some(k => n.includes(k))) return 'Legs';
+  if (['squat', 'lunge', 'leg press', 'leg curl', 'leg extension', 'calf', 'hip thrust', 'glute', 'step up', 'bulgarian', 'split squat', 'sumo', 'nordic', 'hamstring'].some(k => n.includes(k))) return 'Legs';
   if (['plank', 'crunch', 'sit-up', 'situp', 'ab ', 'abs', 'core', 'russian twist', 'leg raise', 'hanging', 'l-sit', 'lsit'].some(k => n.includes(k))) return 'Core';
   if (n.includes('chest dip')) return 'Chest';
   if (n.includes('dip')) return 'Triceps';
