@@ -381,11 +381,38 @@ function nextMonth(ym) {
 // $0 otherwise. Anchor: 2026-12 (Nov 25–Dec 24, 2026) is his turn.
 // Baba Allowance is $300 through the 2026-12 cycle and $200 from 2027-01 on.
 // Earlier months keep whatever is stored in Supabase.
-function phoneBillBudgetFor(ym) {
-  if (!ym || ym < '2026-12') return null;
+function phoneBillPayerIndex(ym) {
   const [y, m] = ym.split('-').map(Number);
   const delta = (y - 2026) * 12 + (m - 12);
-  return delta % 4 === 0 ? 200 : 0;
+  // Order: Sam, Ibrahim, AK, Yehya. Ibrahim is index 1 in the December 2026 cycle (delta 0).
+  return ((1 + delta) % 4 + 4) % 4;
+}
+function phoneBillPayerFor(ym) {
+  return ['Sam', 'Ibrahim', 'AK', 'Yehya'][phoneBillPayerIndex(ym)];
+}
+function cycleMonthShort(ym) {
+  const [y, m] = ym.split('-').map(Number);
+  return new Date(y, m - 1, 1).toLocaleString('en-US', { month: 'short' });
+}
+function phoneBillBudgetFor(ym) {
+  if (!ym || ym < '2026-12') return null;
+  return phoneBillPayerFor(ym) === 'Ibrahim' ? 200 : 0;
+}
+function phoneBillTurnHint(ym) {
+  const payer = phoneBillPayerFor(ym);
+  const nextYm = nextMonth(ym);
+  const nextPayer = phoneBillPayerFor(nextYm);
+  const nextLabel = cycleMonthShort(nextYm);
+  const isYou = payer === 'Ibrahim';
+  const nextIsYou = nextPayer === 'Ibrahim';
+  const nextName = nextIsYou ? 'You' : nextPayer;
+  if (isYou) return `Your turn · Next: ${nextName} (${nextLabel})`;
+  const whose = payer + "'s";
+  if (nextIsYou) return `${whose} turn · Next: You (${nextLabel})`;
+  let youYm = nextMonth(nextYm);
+  let guard = 0;
+  while (phoneBillPayerFor(youYm) !== 'Ibrahim' && guard++ < 12) youYm = nextMonth(youYm);
+  return `${whose} turn · Next: ${nextName} (${nextLabel}) · You: ${cycleMonthShort(youYm)}`;
 }
 function babaAllowanceBudgetFor(ym) {
   if (!ym) return null;
@@ -1468,8 +1495,8 @@ async function loadBudget(silent = false) {
             <span><span style="color:${spent > 0 ? 'var(--red)' : 'var(--muted)'}">${privVal(fmt(spent))}</span>${budget > 0 ? `<span style="color:var(--muted)"> / </span><span style="color:${budget - spent >= 0 ? 'var(--green)' : 'var(--red)'}">${privVal((budget - spent < 0 ? '-' : '') + fmt(budget - spent))}</span>` : ''}</span>
             <span style="color:var(--muted)">${budget > 0 ? 'Budget: ' + privVal(fmt(budget)) : 'No budget set'}</span>
           </div>
-          ${b.category === 'Phone Bill' && phoneBillBudgetFor(_activeMonth) === 0
-            ? `<div class="hint-text" style="margin:4px 0 0">Not your turn — next: ${nextPhoneBillTurnStart(_activeMonth)}</div>`
+          ${b.category === 'Phone Bill'
+            ? `<div class="hint-text" style="margin:4px 0 0">${phoneBillTurnHint(_activeMonth)}</div>`
             : ''}
           ${budget > 0 ? `
           <div class="progress-bar"><div class="progress-fill ${p >= 100 ? 'over' : p >= 80 ? 'warn' : 'safe'}" style="width:${p}%"></div></div>
