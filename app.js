@@ -3098,14 +3098,47 @@ function wkEstimateCalories(exData) {
   return 0;
 }
 
-function formatWeightToGoal(currentLbs, goal) {
+const WEIGHT_UNIT_KEY = 'helm-weight-unit';
+const LB_TO_KG = 0.45359237;
+
+function getWeightUnit() {
+  try { return localStorage.getItem(WEIGHT_UNIT_KEY) === 'kg' ? 'kg' : 'lb'; } catch (_) { return 'lb'; }
+}
+
+function setWeightUnit(unit) {
+  try { localStorage.setItem(WEIGHT_UNIT_KEY, unit === 'kg' ? 'kg' : 'lb'); } catch (_) {}
+}
+
+function lbsToKg(lbs) { return +(Number(lbs) * LB_TO_KG).toFixed(1); }
+
+function weightUnitLabel(unit = getWeightUnit()) { return unit === 'kg' ? 'kg' : 'lbs'; }
+
+function displayWeightNumber(lbs, unit = getWeightUnit()) {
+  if (lbs == null || Number.isNaN(Number(lbs))) return '';
+  return unit === 'kg' ? lbsToKg(lbs).toFixed(1) : String(Number(lbs));
+}
+
+function displayWeightWithUnit(lbs, unit = getWeightUnit()) {
+  return displayWeightNumber(lbs, unit) + ' ' + weightUnitLabel(unit);
+}
+
+function formatWeightToGoal(currentLbs, goal, unit = getWeightUnit()) {
   if (currentLbs == null || !goal) return null;
-  const diff = +(currentLbs - goal).toFixed(1);
+  const cur = unit === 'kg' ? lbsToKg(currentLbs) : +(+currentLbs).toFixed(1);
+  const g = unit === 'kg' ? lbsToKg(goal) : +(+goal).toFixed(1);
+  const diff = +(cur - g).toFixed(1);
   if (diff === 0) return { text: 'at goal', color: 'var(--green)' };
   const abs = Math.abs(diff);
   const amt = Number.isInteger(abs) ? String(abs) : abs.toFixed(1);
-  if (diff > 0) return { text: amt + ' lbs to goal', color: 'var(--orange)' };
-  return { text: amt + ' lbs under goal', color: 'var(--green)' };
+  const u = weightUnitLabel(unit);
+  if (diff > 0) return { text: amt + ' ' + u + ' to goal', color: 'var(--orange)' };
+  return { text: amt + ' ' + u + ' under goal', color: 'var(--green)' };
+}
+
+function toggleWeightUnit(ev) {
+  if (ev) ev.stopPropagation();
+  setWeightUnit(getWeightUnit() === 'kg' ? 'lb' : 'kg');
+  if (typeof loadWorkout === 'function') loadWorkout(true);
 }
 
 function buildWeightCard() {
@@ -3118,21 +3151,22 @@ function buildWeightCard() {
         <div>
           <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600;margin-bottom:4px">Body Weight</div>
           <div style="font-size:14px;color:var(--muted)">No weight logged yet</div>
-          ${goal ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">Goal ${privVal(goal + ' lbs')}</div>` : ''}
+          ${goal ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">Goal ${privVal(displayWeightWithUnit(goal))}</div>` : ''}
         </div>
         <button class="btn btn-sm btn-secondary wk-tap" onclick="openLogWeightModal()">Log Weight</button>
       </div>
     </div>`;
   }
-  const delta = formatWeightToGoal(currentLbs, goal);
+  const unit = getWeightUnit();
+  const delta = formatWeightToGoal(currentLbs, goal, unit);
   const changeStr = delta ? delta.text : '';
   const changeColor = delta ? delta.color : 'var(--muted)';
-  const goalLine = goal ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">Goal ${privVal(goal + ' lbs')}</div>` : '';
+  const goalLine = goal ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">Goal ${privVal(displayWeightWithUnit(goal, unit))}</div>` : '';
   const chartLogs = logs.slice(-90);
   const histRows = logs.slice(-5).reverse().map(l =>
     `<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:8px 0;border-bottom:1px solid var(--border)">
       <span style="color:var(--muted)">${fmtDate(l.date)}</span>
-      <span style="display:flex;align-items:center;gap:8px"><span style="font-weight:600">${privVal(l.weight + ' lbs')}</span>
+      <span style="display:flex;align-items:center;gap:8px"><span style="font-weight:600">${privVal(displayWeightWithUnit(l.weight, unit))}</span>
         <button class="btn btn-sm btn-danger wk-tap" style="padding:6px 10px" onclick="deleteWeightDay('${l.date}')" aria-label="Delete ${fmtDate(l.date)} weight">✕</button></span>
     </div>`
   ).join('');
@@ -3141,8 +3175,10 @@ function buildWeightCard() {
       <div>
         <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600;margin-bottom:4px">Body Weight</div>
         <div style="display:flex;align-items:baseline;gap:8px">
-          <span style="font-size:24px;font-weight:800">${privVal(String(currentLbs))}</span>
-          <span style="font-size:13px;color:var(--muted)">lbs</span>
+          <button type="button" class="wk-weight-toggle wk-tap" onclick="toggleWeightUnit(event)" aria-label="Switch between pounds and kilograms" title="Tap to switch between lbs and kg">
+            <span class="wk-weight-value">${privVal(displayWeightNumber(currentLbs, unit))}</span>
+            <span class="wk-weight-unit">${weightUnitLabel(unit)}</span>
+          </button>
           ${changeStr && !_privacyMode ? `<span style="font-size:12px;color:${changeColor};font-weight:600">${changeStr}</span>` : ''}
         </div>
         ${goalLine}
