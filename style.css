@@ -476,3 +476,47 @@ header { box-shadow: inset 0 -2px 0 #ff4d15; border-bottom-color: #3a3d44; }
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
+
+/* Exercise stopwatch (timed workouts) */
+.wk-stopwatch {
+  margin-top: 10px;
+  padding: 14px 12px 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  box-shadow: inset 0 1px 0 rgba(200, 205, 210, 0.12);
+}
+.wk-sw-label {
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.wk-sw-time {
+  font-size: 40px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: var(--text);
+}
+.wk-stopwatch.running .wk-sw-time {
+  color: var(--accent);
+  text-shadow: 0 0 24px var(--accent-glow-soft);
+}
+.wk-sw-actions {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+.wk-sw-actions .btn {
+  flex: 1;
+  padding: 11px 8px;
+  font-size: 13px;
+}

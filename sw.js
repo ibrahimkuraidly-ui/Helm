@@ -1,4 +1,4 @@
-const CACHE = 'helm-v29';
+const CACHE = 'helm-v30';
 // Only pre-cache the static shell — NOT app.js/style.css so updates are instant
 const SHELL = ['./', './index.html', './manifest.json', './icon.svg', './icon-192.png', './icon-512.png', './fonts/rajdhani-500-normal.woff2', './fonts/rajdhani-600-normal.woff2', './fonts/rajdhani-700-normal.woff2', './fonts/barlow-condensed-600-normal.woff2', './fonts/barlow-condensed-700-normal.woff2'];
 

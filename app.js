@@ -3098,6 +3098,16 @@ function wkEstimateCalories(exData) {
   return 0;
 }
 
+function formatWeightToGoal(currentLbs, goal) {
+  if (currentLbs == null || !goal) return null;
+  const diff = +(currentLbs - goal).toFixed(1);
+  if (diff === 0) return { text: 'at goal', color: 'var(--green)' };
+  const abs = Math.abs(diff);
+  const amt = Number.isInteger(abs) ? String(abs) : abs.toFixed(1);
+  if (diff > 0) return { text: amt + ' lbs to goal', color: 'var(--orange)' };
+  return { text: amt + ' lbs under goal', color: 'var(--green)' };
+}
+
 function buildWeightCard() {
   const logs = _weightLog.slice();
   const currentLbs = currentWeightLbs();
@@ -3108,16 +3118,16 @@ function buildWeightCard() {
         <div>
           <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:0.5px;font-weight:600;margin-bottom:4px">Body Weight</div>
           <div style="font-size:14px;color:var(--muted)">No weight logged yet</div>
+          ${goal ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">Goal ${privVal(goal + ' lbs')}</div>` : ''}
         </div>
         <button class="btn btn-sm btn-secondary wk-tap" onclick="openLogWeightModal()">Log Weight</button>
       </div>
     </div>`;
   }
-  const firstLbs = logs.length > 1 ? logs[0].weight : currentLbs;
-  const change = +(currentLbs - firstLbs).toFixed(1);
-  const changeStr = change === 0 ? '' : (change > 0 ? '+' : '') + change + ' lbs';
-  const changeColor = change < 0 ? 'var(--green)' : change > 0 ? 'var(--red)' : 'var(--muted)';
-  const goalLine = goal ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">Goal ${privVal(goal + ' lbs')} · ${currentLbs > goal ? privVal((currentLbs - goal).toFixed(1) + ' lbs over') : currentLbs < goal ? privVal((goal - currentLbs).toFixed(1) + ' lbs to go') : 'at goal'}</div>` : '';
+  const delta = formatWeightToGoal(currentLbs, goal);
+  const changeStr = delta ? delta.text : '';
+  const changeColor = delta ? delta.color : 'var(--muted)';
+  const goalLine = goal ? `<div style="font-size:12px;color:var(--muted);margin-top:2px">Goal ${privVal(goal + ' lbs')}</div>` : '';
   const chartLogs = logs.slice(-90);
   const histRows = logs.slice(-5).reverse().map(l =>
     `<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:8px 0;border-bottom:1px solid var(--border)">
@@ -3959,8 +3969,9 @@ async function openWorkoutModal(date, existing = null) {
           <div class="wk-picklist" style="display:none"></div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
             <div class="field"><label>Amount</label><input type="number" id="wk-cardio-duration" placeholder="30" min="1"></div>
-            <div class="field"><label>Unit</label><select id="wk-cardio-unit"><option value="min">Minutes</option><option value="reps">Reps</option></select></div>
+            <div class="field"><label>Unit</label><select id="wk-cardio-unit" onchange="wkSyncTimers()"><option value="min">Minutes</option><option value="reps">Reps</option></select></div>
           </div>
+          <div id="wk-cardio-timer"></div>
         </div>
         <div id="wk-pushups-section" style="display:none">
           <div id="wk-bw-exercises"></div>
@@ -3981,6 +3992,7 @@ async function openWorkoutModal(date, existing = null) {
   try { await fetchExerciseHistory(); } catch(e) {}
   if (existing) fillWorkoutForm(existing);
   else addWorkoutExercise();
+  wkSyncTimers();
 }
 
 function fillWorkoutForm(w) {
@@ -4019,6 +4031,7 @@ function fillWorkoutForm(w) {
     });
     if (!(data.exercises || []).length) addBodyweightExercise();
   }
+  wkSyncTimers();
 }
 
 async function copyLastWorkout() {
@@ -4042,6 +4055,7 @@ function selectWorkoutType(type) {
   if (type === 'pushups' && !document.getElementById('wk-bw-exercises').children.length) {
     addBodyweightExercise();
   }
+  wkSyncTimers();
 }
 
 function addWorkoutExercise() {
@@ -4113,10 +4127,11 @@ function addBodyweightExercise() {
       <div class="field" style="margin:0"><label>Exercise</label><input type="text" class="wk-bw-name" placeholder="Type a name…" autocomplete="off"></div>
       <button class="wk-list-btn" onclick="wkToggleList(this,'bw')">☰</button>
       <div class="field" style="margin:0"><label>Amount</label><input type="number" class="wk-bw-amount" placeholder="10" min="1" style="width:62px"></div>
-      <div class="field" style="margin:0"><label>Unit</label><select class="wk-bw-unit" style="width:66px"><option value="reps">Reps</option><option value="sec">Sec</option><option value="min">Min</option></select></div>
-      <button style="background:none;border:none;color:var(--red);cursor:pointer;font-size:22px;padding-bottom:10px" onclick="this.closest('.wk-bw-row').remove()">×</button>
+      <div class="field" style="margin:0"><label>Unit</label><select class="wk-bw-unit" style="width:66px" onchange="wkSyncTimers()"><option value="reps">Reps</option><option value="sec">Sec</option><option value="min">Min</option></select></div>
+      <button style="background:none;border:none;color:var(--red);cursor:pointer;font-size:22px;padding-bottom:10px" onclick="this.closest('.wk-bw-row').remove();wkSyncTimers()">×</button>
     </div>
-    <div class="wk-picklist" style="display:none"></div>`;
+    <div class="wk-picklist" style="display:none"></div>
+    <div class="wk-bw-timer"></div>`;
   container.appendChild(div);
 
   const nameInput = div.querySelector('.wk-bw-name');
@@ -4129,9 +4144,152 @@ function addBodyweightExercise() {
         const u = div.querySelector('.wk-bw-unit');
         if (a) a.value = ex.amount || '';
         if (u && ex.unit) u.value = ex.unit;
+        wkSyncTimers();
       }
     }
   );
+  wkSyncTimers();
+}
+
+const WK_TIMER_KEY = 'helm-exercise-stopwatch';
+let _wkTimerInterval = null;
+let _wkTimerVisBound = false;
+
+function wkTimerLoad() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(WK_TIMER_KEY) || '{}');
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch (_) { return {}; }
+}
+function wkTimerSave(state) { localStorage.setItem(WK_TIMER_KEY, JSON.stringify(state)); }
+
+function wkTimerElapsedMs(t, now = Date.now()) {
+  if (!t) return 0;
+  return (t.accumulatedMs || 0) + (t.running && t.startedAt ? Math.max(0, now - t.startedAt) : 0);
+}
+
+function wkTimerFmt(ms) {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h) return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  return m + ':' + String(s).padStart(2, '0');
+}
+
+function wkTimerMinutes(ms) {
+  return Math.round(ms / 60000);
+}
+
+function wkTimerEnsureTick() {
+  if (!_wkTimerVisBound) {
+    _wkTimerVisBound = true;
+    document.addEventListener('visibilitychange', wkTimerTick);
+    window.addEventListener('focus', wkTimerTick);
+  }
+  if (_wkTimerInterval) return;
+  _wkTimerInterval = setInterval(wkTimerTick, 250);
+}
+
+function wkTimerTick() {
+  const state = wkTimerLoad();
+  const anyRunning = Object.values(state).some(t => t && t.running);
+  document.querySelectorAll('[data-wk-timer]').forEach(el => {
+    const id = el.dataset.wkTimer;
+    const t = state[id];
+    const ms = wkTimerElapsedMs(t);
+    const display = el.querySelector('.wk-sw-time');
+    if (display) display.textContent = wkTimerFmt(ms);
+    el.classList.toggle('running', !!(t && t.running));
+    const startBtn = el.querySelector('.wk-sw-start');
+    if (startBtn) startBtn.textContent = t && t.running ? 'Pause' : (ms > 0 ? 'Resume' : 'Start');
+  });
+  if (!anyRunning && !document.querySelector('[data-wk-timer]')) {
+    clearInterval(_wkTimerInterval);
+    _wkTimerInterval = null;
+  }
+}
+
+function wkTimerToggle(id) {
+  const state = wkTimerLoad();
+  const t = state[id] || { running: false, startedAt: 0, accumulatedMs: 0 };
+  if (t.running) {
+    t.accumulatedMs = wkTimerElapsedMs(t);
+    t.running = false;
+    t.startedAt = 0;
+  } else {
+    t.running = true;
+    t.startedAt = Date.now();
+  }
+  state[id] = t;
+  wkTimerSave(state);
+  wkTimerEnsureTick();
+  wkTimerTick();
+}
+
+function wkTimerReset(id) {
+  const state = wkTimerLoad();
+  state[id] = { running: false, startedAt: 0, accumulatedMs: 0 };
+  wkTimerSave(state);
+  wkTimerTick();
+}
+
+function wkTimerApply(id, inputSelector) {
+  const t = wkTimerLoad()[id];
+  const ms = wkTimerElapsedMs(t);
+  const mins = wkTimerMinutes(ms);
+  const input = document.querySelector(inputSelector);
+  if (!input) return;
+  if (mins < 1) { showToast('Run the stopwatch for at least 30 seconds', 'error'); return; }
+  if (t && t.running) wkTimerToggle(id);
+  input.value = mins;
+  showToast('Set to ' + mins + ' min', 'success');
+}
+
+function wkStopwatchHtml(id, inputSelector) {
+  return `<div class="wk-stopwatch" data-wk-timer="${id}">
+    <div class="wk-sw-label">Stopwatch</div>
+    <div class="wk-sw-time">0:00</div>
+    <div class="wk-sw-actions">
+      <button type="button" class="btn btn-sm btn-secondary wk-tap wk-sw-start" onclick="wkTimerToggle('${id}')">Start</button>
+      <button type="button" class="btn btn-sm btn-secondary wk-tap" onclick="wkTimerReset('${id}')">Reset</button>
+      <button type="button" class="btn btn-sm btn-primary wk-tap wk-sw-use" onclick="wkTimerApply('${id}', '${inputSelector}')">Use time</button>
+    </div>
+  </div>`;
+}
+
+function wkSyncTimers() {
+  const typeEl = document.getElementById('wk-type');
+  const type = typeEl ? typeEl.value : '';
+  const cardioSlot = document.getElementById('wk-cardio-timer');
+  const cardioUnit = document.getElementById('wk-cardio-unit');
+  if (cardioSlot) {
+    const show = type === 'cardio' && cardioUnit && cardioUnit.value === 'min';
+    if (show && !cardioSlot.querySelector('[data-wk-timer]')) {
+      cardioSlot.innerHTML = wkStopwatchHtml('cardio', '#wk-cardio-duration');
+    }
+    cardioSlot.style.display = show ? '' : 'none';
+  }
+  document.querySelectorAll('.wk-bw-row').forEach(row => {
+    let slot = row.querySelector('.wk-bw-timer');
+    if (!slot) {
+      slot = document.createElement('div');
+      slot.className = 'wk-bw-timer';
+      row.appendChild(slot);
+    }
+    if (!row.dataset.timerId) row.dataset.timerId = 'bw-' + Math.random().toString(36).slice(2, 10);
+    const id = row.dataset.timerId;
+    const amount = row.querySelector('.wk-bw-amount');
+    if (amount && !amount.id) amount.id = 'wk-bw-amt-' + id;
+    const unit = row.querySelector('.wk-bw-unit')?.value;
+    const show = type === 'pushups' && unit === 'min' && amount;
+    if (show && !slot.querySelector('[data-wk-timer]')) {
+      slot.innerHTML = wkStopwatchHtml(id, '#' + amount.id);
+    }
+    slot.style.display = show ? '' : 'none';
+  });
+  if (document.querySelector('[data-wk-timer]')) wkTimerEnsureTick();
+  wkTimerTick();
 }
 
 let _restTimerInterval = null;
