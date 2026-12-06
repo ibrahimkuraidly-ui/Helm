@@ -663,14 +663,18 @@ function drawWeightChart(canvas, logs) {
   const ctx = canvas.getContext('2d');
   const w = canvas.width, h = canvas.height;
   ctx.clearRect(0, 0, w, h);
-  const ys = logs.map(l => l.weight);
-  const goal = weightGoalLbs();
-  if (goal) ys.push(goal);
-  const min = Math.min(...ys) - 1, max = Math.max(...ys) + 1;
+  const unit = typeof getWeightUnit === 'function' ? getWeightUnit() : 'lb';
+  const toU = lbs => unit === 'kg' && typeof lbsToKg === 'function' ? lbsToKg(lbs) : lbs;
+  const ys = logs.map(l => toU(l.weight));
+  const goalLbs = weightGoalLbs();
+  const goal = goalLbs ? toU(goalLbs) : null;
+  if (goal != null) ys.push(goal);
+  const pad = unit === 'kg' ? 0.5 : 1;
+  const min = Math.min(...ys) - pad, max = Math.max(...ys) + pad;
   const span = max - min || 1;
   ctx.strokeStyle = 'rgba(148,163,184,0.35)';
   ctx.lineWidth = 1;
-  if (goal) {
+  if (goal != null) {
     const gy = h - 8 - ((goal - min) / span) * (h - 16);
     ctx.setLineDash([4, 4]);
     ctx.beginPath(); ctx.moveTo(8, gy); ctx.lineTo(w - 8, gy); ctx.stroke();
@@ -681,14 +685,14 @@ function drawWeightChart(canvas, logs) {
   ctx.beginPath();
   logs.forEach((l, i) => {
     const x = 8 + (i / Math.max(1, logs.length - 1)) * (w - 16);
-    const y = h - 8 - ((l.weight - min) / span) * (h - 16);
+    const y = h - 8 - ((toU(l.weight) - min) / span) * (h - 16);
     i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
   });
   ctx.stroke();
   ctx.fillStyle = '#38bdf8';
   logs.forEach((l, i) => {
     const x = 8 + (i / Math.max(1, logs.length - 1)) * (w - 16);
-    const y = h - 8 - ((l.weight - min) / span) * (h - 16);
+    const y = h - 8 - ((toU(l.weight) - min) / span) * (h - 16);
     ctx.beginPath(); ctx.arc(x, y, 2.5, 0, Math.PI * 2); ctx.fill();
   });
 }
