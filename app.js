@@ -377,6 +377,45 @@ function nextMonth(ym) {
   return `${ny}-${String(nm).padStart(2, '0')}`;
 }
 
+// Phone Bill rotates among Ibrahim and his 3 brothers: $200 every 4th cycle,
+// $0 otherwise. Anchor: 2026-12 (Nov 25–Dec 24, 2026) is his turn.
+// Baba Allowance is $300 through the 2026-12 cycle and $200 from 2027-01 on.
+// Earlier months keep whatever is stored in Supabase.
+function phoneBillBudgetFor(ym) {
+  if (!ym || ym < '2026-12') return null;
+  const [y, m] = ym.split('-').map(Number);
+  const delta = (y - 2026) * 12 + (m - 12);
+  return delta % 4 === 0 ? 200 : 0;
+}
+function babaAllowanceBudgetFor(ym) {
+  if (!ym) return null;
+  if (ym >= '2027-01') return 200;
+  if (ym === '2026-12') return 300;
+  return null;
+}
+function scheduledBudgetAmount(cat, ym) {
+  if (cat === 'Phone Bill') return phoneBillBudgetFor(ym);
+  if (cat === 'Baba Allowance') return babaAllowanceBudgetFor(ym);
+  return null;
+}
+function applyCycleBudgetLimits(map, ym) {
+  const phone = phoneBillBudgetFor(ym);
+  const baba = babaAllowanceBudgetFor(ym);
+  if (phone != null) map['Phone Bill'] = phone;
+  if (baba != null) map['Baba Allowance'] = baba;
+  return map;
+}
+function nextPhoneBillTurnStart(ym) {
+  let cursor = ym;
+  if (phoneBillBudgetFor(cursor) === 200) cursor = nextMonth(cursor);
+  let guard = 0;
+  while (phoneBillBudgetFor(cursor) !== 200 && guard++ < 12) cursor = nextMonth(cursor);
+  const [y, m] = cursor.split('-').map(Number);
+  const pm = m === 1 ? 12 : m - 1;
+  const py = m === 1 ? y - 1 : y;
+  return new Date(py, pm - 1, 25).toLocaleString('en-US', { month: 'short', day: 'numeric' });
+}
+
 function showToast(msg, type = 'info', opts = {}) {
   const c = document.getElementById('toast-container');
   const icons = { success: '✓', error: '✗', info: 'ℹ' };
@@ -727,6 +766,7 @@ async function loadDashboard(silent = false) {
     // Budget map
     const budgetMap = {};
     budgets.forEach(b => { budgetMap[b.category] = parseFloat(b.limit_amount); });
+    applyCycleBudgetLimits(budgetMap, _activeMonth);
 
     // Available to spend: Normal Spending + Groceries + Sara Allowance remaining
     const totalBudgeted  = BUDGET_ITEMS.reduce((s, cat) => s + (budgetMap[cat] || 0), 0);
@@ -757,7 +797,7 @@ async function loadDashboard(silent = false) {
 
     // Budget alerts (only items actually over their limit)
     const alerts = budgets.filter(b => {
-      const limit = parseFloat(b.limit_amount);
+      const limit = budgetMap[b.category] != null ? budgetMap[b.category] : parseFloat(b.limit_amount);
       return limit > 0 && (byCat[b.category] || 0) > limit;
     });
 
@@ -807,7 +847,7 @@ async function loadDashboard(silent = false) {
         <div class="card-title" style="color:var(--red)">⚠ Budget Alerts</div>`;
       alerts.forEach(b => {
         const spent = byCat[b.category] || 0;
-        const p = pct(spent, parseFloat(b.limit_amount));
+        const p = pct(spent, budgetMap[b.category] != null ? budgetMap[b.category] : parseFloat(b.limit_amount));
         html += `<div class="list-item">
           <div class="list-item-left"><div class="list-item-title">${b.category}</div></div>
           <span class="badge ${p >= 100 ? 'badge-red' : 'badge-yellow'}">${p >= 100 ? 'Over budget' : p + '% used'}</span>
@@ -1348,7 +1388,7 @@ async function loadBudget(silent = false) {
     const missing = BUDGET_ITEMS.filter(cat => !existingCats.has(cat));
     if (missing.length > 0 && _activeMonth >= currMonth()) {
       await Promise.all(missing.map(cat =>
-        api('POST', 'budgets', '', { user_id: currentUserId, month: _activeMonth, category: cat, limit_amount: 0 })
+        api('POST', 'budgets', '', { user_id: currentUserId, month: _activeMonth, category: cat, limit_amount: scheduledBudgetAmount(cat, _activeMonth) ?? 0 })
       ));
       return loadBudget();
     }
@@ -1362,6 +1402,10 @@ async function loadBudget(silent = false) {
     const budgetMap = {};
     budgets.forEach(b => { budgetMap[b.category] = b; });
     const ordered = BUDGET_ITEMS.map(cat => budgetMap[cat]).filter(Boolean);
+    ordered.forEach(b => {
+      const scheduled = scheduledBudgetAmount(b.category, _activeMonth);
+      if (scheduled != null) b.limit_amount = scheduled;
+    });
 
     // Active income goal — match against active month's cycle
     const [by, bm] = _activeMonth.split('-').map(Number);
@@ -1424,6 +1468,9 @@ async function loadBudget(silent = false) {
             <span><span style="color:${spent > 0 ? 'var(--red)' : 'var(--muted)'}">${privVal(fmt(spent))}</span>${budget > 0 ? `<span style="color:var(--muted)"> / </span><span style="color:${budget - spent >= 0 ? 'var(--green)' : 'var(--red)'}">${privVal((budget - spent < 0 ? '-' : '') + fmt(budget - spent))}</span>` : ''}</span>
             <span style="color:var(--muted)">${budget > 0 ? 'Budget: ' + privVal(fmt(budget)) : 'No budget set'}</span>
           </div>
+          ${b.category === 'Phone Bill' && phoneBillBudgetFor(_activeMonth) === 0
+            ? `<div class="hint-text" style="margin:4px 0 0">Not your turn — next: ${nextPhoneBillTurnStart(_activeMonth)}</div>`
+            : ''}
           ${budget > 0 ? `
           <div class="progress-bar"><div class="progress-fill ${p >= 100 ? 'over' : p >= 80 ? 'warn' : 'safe'}" style="width:${p}%"></div></div>
           <div style="text-align:right;font-size:11px;color:var(--muted);margin-top:3px">${p}%</div>
@@ -1481,11 +1528,13 @@ async function copyAllFromLastMonth() {
     lastBudgets.forEach(b => { lastMap[b.category] = parseFloat(b.limit_amount); });
     const currentMap = {};
     currentBudgets.forEach(b => { currentMap[b.category] = b.id; });
-    const updates = BUDGET_ITEMS.filter(cat => lastMap[cat] > 0 && currentMap[cat]);
+    const updates = BUDGET_ITEMS.filter(cat => currentMap[cat] && (scheduledBudgetAmount(cat, _activeMonth) != null || lastMap[cat] > 0));
     if (!updates.length) { showToast('Nothing to copy', 'info'); return; }
-    await Promise.all(updates.map(cat =>
-      api('PATCH', 'budgets', `id=eq.${currentMap[cat]}`, { limit_amount: lastMap[cat] })
-    ));
+    await Promise.all(updates.map(cat => {
+      const scheduled = scheduledBudgetAmount(cat, _activeMonth);
+      const amount = scheduled != null ? scheduled : lastMap[cat];
+      return api('PATCH', 'budgets', `id=eq.${currentMap[cat]}`, { limit_amount: amount });
+    }));
     showToast(`Copied ${updates.length} categories`, 'success');
     loadBudget(true);
   } catch (e) { showToast(e.message, 'error'); }
@@ -1495,6 +1544,13 @@ async function copyFromLastMonth(currentId, category) {
   const lastMonth = prevMonth(_activeMonth);
   try {
     const rows = await api('GET', 'budgets', `user_id=eq.${currentUserId}&month=eq.${lastMonth}&category=eq.${encodeURIComponent(category)}&select=*`);
+    const scheduled = scheduledBudgetAmount(category, _activeMonth);
+    if (scheduled != null) {
+      await api('PATCH', 'budgets', `id=eq.${currentId}`, { limit_amount: scheduled });
+      showToast(`Set to ${fmt(scheduled)}`, 'success');
+      loadBudget(true);
+      return;
+    }
     if (!rows.length || parseFloat(rows[0].limit_amount) === 0) {
       showToast('No budget set for last month', 'info'); return;
     }
