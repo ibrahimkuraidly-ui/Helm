@@ -380,6 +380,9 @@ function nextMonth(ym) {
 // Phone Bill rotates among Ibrahim and his 3 brothers: $200 every 4th cycle,
 // $0 otherwise. Anchor: 2026-12 (Nov 25–Dec 24, 2026) is his turn.
 // Baba Allowance is $300 through the 2026-12 cycle and $200 from 2027-01 on.
+// Hospital Bill is $162.80 for 2026-12 through 2027-04 (the last 5 of 15
+// AccessOne payments), then $0 and hidden from 2027-05 on.
+// Subscriptions is $175 from the 2026-12 cycle on.
 // Earlier months keep whatever is stored in Supabase.
 function phoneBillPayerIndex(ym) {
   const [y, m] = ym.split('-').map(Number);
@@ -420,16 +423,35 @@ function babaAllowanceBudgetFor(ym) {
   if (ym === '2026-12') return 300;
   return null;
 }
+function hospitalBillBudgetFor(ym) {
+  if (!ym || ym < '2026-12') return null;
+  if (ym <= '2027-04') return 162.80;
+  return 0;
+}
+function subscriptionsBudgetFor(ym) {
+  if (!ym || ym < '2026-12') return null;
+  return 175;
+}
+function hospitalBillHint(ym) {
+  if (hospitalBillBudgetFor(ym) !== 162.80) return '';
+  return 'Around the 20th · Last payment Apr 2027';
+}
 function scheduledBudgetAmount(cat, ym) {
   if (cat === 'Phone Bill') return phoneBillBudgetFor(ym);
   if (cat === 'Baba Allowance') return babaAllowanceBudgetFor(ym);
+  if (cat === 'Hospital Bill') return hospitalBillBudgetFor(ym);
+  if (cat === 'Subscriptions') return subscriptionsBudgetFor(ym);
   return null;
 }
 function applyCycleBudgetLimits(map, ym) {
   const phone = phoneBillBudgetFor(ym);
   const baba = babaAllowanceBudgetFor(ym);
+  const hospital = hospitalBillBudgetFor(ym);
+  const subs = subscriptionsBudgetFor(ym);
   if (phone != null) map['Phone Bill'] = phone;
   if (baba != null) map['Baba Allowance'] = baba;
+  if (hospital != null) map['Hospital Bill'] = hospital;
+  if (subs != null) map['Subscriptions'] = subs;
   return map;
 }
 function nextPhoneBillTurnStart(ym) {
@@ -488,16 +510,27 @@ const CAT_KEYWORDS = {
   'Groceries':      ['grocery', 'groceries', 'walmart', 'kroger', 'whole foods', 'trader joe', 'aldi', 'publix', 'safeway', 'costco', 'sams club', 'target', 'food', 'market', 'wegmans', 'meijer', 'sprouts'],
   'Phone Bill':     ['phone bill', 'verizon', 'at&t', 'att', 't-mobile', 'tmobile', 'sprint', 'mint mobile', 'cricket', 'boost', 'metropcs', 'wireless'],
   'Electric Bill':  ['electric', 'electricity', 'power bill', 'utility', 'utilities', 'duke energy', 'fpl', 'con ed'],
+  'Hospital Bill':  ['accessone', 'conservice', 'aci'],
   'Sara Allowance': ['sara'],
   'Baba Allowance': ['baba'],
   'Savings':        ['savings', 'saving'],
   'Auto Insurance': ['car insurance', 'auto insurance', 'geico', 'progressive', 'state farm', 'allstate', 'nationwide', 'usaa'],
   'Car Payment':    ['car payment', 'auto payment', 'auto loan', 'car loan', 'vehicle payment'],
-  'Subscriptions':  ['netflix', 'spotify', 'hulu', 'disney', 'amazon prime', 'apple tv', 'youtube', 'gym', 'membership', 'subscription', 'hbo', 'paramount', 'peacock', 'crunchyroll', 'twitch', 'patreon', 'dropbox', 'adobe', 'microsoft 365', 'office 365'],
+  'Subscriptions':  ['netflix', 'spotify', 'hulu', 'disney', 'amazon prime', 'apple tv', 'apple.com/bill', 'youtube', 'gym', 'membership', 'subscription', 'hbo', 'paramount', 'peacock', 'crunchyroll', 'twitch', 'patreon', 'dropbox', 'adobe', 'microsoft 365', 'office 365', 'dashpass', 'grok', 'claude', 'anthropic'],
 };
 
+function suggestForcedCategory(val) {
+  const lower = (val || '').trim().toLowerCase();
+  if (!lower) return null;
+  if (/\bkeeps\b|keeps\.com/.test(lower)) return 'Normal Spending';
+  if (/accessone|conservice|aci\*+|\baci\b/.test(lower)) return 'Hospital Bill';
+  if (/hulu|crunchyroll|amazon prime|amznprime|prime video|\bgrok\b|x\.ai|\bxai\b|claude|anthropic|apple\.com\/bill|dashpass|dash pass|spotify|netflix/.test(lower)) return 'Subscriptions';
+  return null;
+}
 function suggestCategory(val) {
   if (!val || val.trim().length < 2) return null;
+  const forced = suggestForcedCategory(val);
+  if (forced) return forced;
   const lower = val.trim().toLowerCase();
   for (const [cat, keywords] of Object.entries(CAT_KEYWORDS)) {
     if (keywords.some(kw => lower.includes(kw))) return cat;
@@ -632,7 +665,7 @@ function generateInsights() {
 
     // 50/30/20 breakdown
     // Needs: fixed necessities | Wants: flexible spending | Savings: savings budget
-    const needsCats = ['Rent', 'Phone Bill', 'Electric Bill', 'Auto Insurance', 'Groceries', 'Baba Allowance', 'Car Payment'];
+    const needsCats = ['Rent', 'Phone Bill', 'Electric Bill', 'Hospital Bill', 'Auto Insurance', 'Groceries', 'Baba Allowance', 'Car Payment'];
     const wantsCats = ['Sara Allowance', 'Subscriptions'];
     const needsBudget = needsCats.reduce((s, c) => s + (d.budgetMap[c] || 0), 0);
     const wantsBudget = wantsCats.reduce((s, c) => s + (d.budgetMap[c] || 0), 0) + (d.nsBudget > 0 ? d.nsBudget : 0);
@@ -1395,7 +1428,7 @@ async function submitCardPayment(card) {
 
 // ─── Budget ──────────────────────────────────────────────────────────────────
 
-const BUDGET_ITEMS = ['Rent','Groceries','Phone Bill','Electric Bill','Sara Allowance','Savings','Baba Allowance','Auto Insurance','Subscriptions','Car Payment'];
+const BUDGET_ITEMS = ['Rent','Groceries','Phone Bill','Electric Bill','Hospital Bill','Sara Allowance','Savings','Baba Allowance','Auto Insurance','Subscriptions','Car Payment'];
 
 
 async function loadBudget(silent = false) {
@@ -1410,9 +1443,14 @@ async function loadBudget(silent = false) {
       api('GET', 'transactions', `user_id=eq.${currentUserId}&${monthRange(_activeMonth)}&type=eq.income&select=amount`),
     ]);
 
-    // Ensure all 9 items exist for this month — create any missing ones at $0
+    // Ensure all budget items exist for this month — create any missing ones at the scheduled amount, or $0
     const existingCats = new Set(budgets.map(b => b.category));
-    const missing = BUDGET_ITEMS.filter(cat => !existingCats.has(cat));
+    const missing = BUDGET_ITEMS.filter(cat => {
+      if (existingCats.has(cat)) return false;
+      // Hospital Bill stays off the books once the 15-month term ends.
+      if (cat === 'Hospital Bill' && hospitalBillBudgetFor(_activeMonth) === 0) return false;
+      return true;
+    });
     if (missing.length > 0 && _activeMonth >= currMonth()) {
       await Promise.all(missing.map(cat =>
         api('POST', 'budgets', '', { user_id: currentUserId, month: _activeMonth, category: cat, limit_amount: scheduledBudgetAmount(cat, _activeMonth) ?? 0 })
@@ -1428,7 +1466,8 @@ async function loadBudget(silent = false) {
 
     const budgetMap = {};
     budgets.forEach(b => { budgetMap[b.category] = b; });
-    const ordered = BUDGET_ITEMS.map(cat => budgetMap[cat]).filter(Boolean);
+    const ordered = BUDGET_ITEMS.map(cat => budgetMap[cat]).filter(Boolean)
+      .filter(b => !(b.category === 'Hospital Bill' && hospitalBillBudgetFor(_activeMonth) === 0));
     ordered.forEach(b => {
       const scheduled = scheduledBudgetAmount(b.category, _activeMonth);
       if (scheduled != null) b.limit_amount = scheduled;
@@ -1497,6 +1536,8 @@ async function loadBudget(silent = false) {
           </div>
           ${b.category === 'Phone Bill'
             ? `<div class="hint-text" style="margin:4px 0 0">${phoneBillTurnHint(_activeMonth)}</div>`
+            : b.category === 'Hospital Bill' && hospitalBillHint(_activeMonth)
+            ? `<div class="hint-text" style="margin:4px 0 0">${hospitalBillHint(_activeMonth)}</div>`
             : ''}
           ${budget > 0 ? `
           <div class="progress-bar"><div class="progress-fill ${p >= 100 ? 'over' : p >= 80 ? 'warn' : 'safe'}" style="width:${p}%"></div></div>
