@@ -75,6 +75,8 @@ function reloadActiveTab() {
   if (tab) loadPage(tab);
 }
 
+const DEFAULT_WEIGHT_GOAL = 172;
+
 // ─── Settings (user_metadata.helm_settings) ──────────────────────────────────
 
 function normalizeSettings(s) {
@@ -101,7 +103,7 @@ function normalizeSettings(s) {
     rollover: { mode, goal_id: r.goal_id || null, splits },
     trips,
     workout_days: wd >= 2 && wd <= 7 ? wd : 4,
-    weight_goal: wg > 0 ? wg : null,
+    weight_goal: wg > 0 ? wg : DEFAULT_WEIGHT_GOAL,
     workout_reset: /^\d{4}-\d{2}-\d{2}$/.test(s.workout_reset || '') ? s.workout_reset : null,
     side_account_id: s.side_account_id || null,
     legacy_experiment_deleted: !!s.legacy_experiment_deleted,
@@ -208,11 +210,11 @@ async function openSettings() {
               <input type="number" id="set-workout-days" min="2" max="7" step="1" inputmode="numeric" value="${s.workout_days}">
             </div>
             <div class="field" style="flex:1;margin-bottom:0"><label>Goal weight (lbs)</label>
-              <input type="number" id="set-weight-goal" min="50" max="500" step="0.1" inputmode="decimal" value="${s.weight_goal || ''}" placeholder="Optional">
+              <input type="number" id="set-weight-goal" min="50" max="500" step="0.1" inputmode="decimal" value="${s.weight_goal || DEFAULT_WEIGHT_GOAL}" placeholder="${DEFAULT_WEIGHT_GOAL}">
             </div>
           </div>
         </div>
-        <div class="hint-text">Your streak counts weeks where you hit this many workout days. Leave goal weight blank if you don't want a target line on the chart.${s.workout_reset ? ' Stats were reset on ' + new Date(s.workout_reset + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + '. Undo this from the Workout tab — history is kept.' : ' Fresh start on the Workout tab resets streaks and progress labels without deleting history.'}</div>
+        <div class="hint-text">Your streak counts weeks where you hit this many workout days. Goal weight (default 172 lbs) is the benchmark on your Body Weight card and chart.${s.workout_reset ? ' Stats were reset on ' + new Date(s.workout_reset + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + '. Undo this from the Workout tab — history is kept.' : ' Fresh start on the Workout tab resets streaks and progress labels without deleting history.'}</div>
 
         <div class="settings-section-title">Stock quotes</div>
         <div class="hint-text" style="margin-top:0">A free API key from twelvedata.com or finnhub.io, stored only on this device — never on your login. Needed for live AMZN, WMT and index prices.</div>
@@ -290,7 +292,7 @@ function readSettingsForm() {
   next.workout_days = wd;
   const wgRaw = document.getElementById('set-weight-goal')?.value;
   const wg = parseFloat(wgRaw);
-  next.weight_goal = wgRaw && wg > 0 ? wg : null;
+  next.weight_goal = wg > 0 ? wg : DEFAULT_WEIGHT_GOAL;
   return next;
 }
 

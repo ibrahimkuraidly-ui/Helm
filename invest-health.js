@@ -30,8 +30,9 @@ function workoutTargetDays() {
   return n >= 2 && n <= 7 ? n : 4;
 }
 function weightGoalLbs() {
+  const fallback = (typeof DEFAULT_WEIGHT_GOAL === 'number' && DEFAULT_WEIGHT_GOAL > 0) ? DEFAULT_WEIGHT_GOAL : 172;
   const n = parseFloat((_settings || {}).weight_goal);
-  return n > 0 ? n : null;
+  return n > 0 ? n : fallback;
 }
 
 function getWatchlist() {
@@ -663,12 +664,13 @@ function drawWeightChart(canvas, logs) {
   const w = canvas.width, h = canvas.height;
   ctx.clearRect(0, 0, w, h);
   const ys = logs.map(l => l.weight);
+  const goal = weightGoalLbs();
+  if (goal) ys.push(goal);
   const min = Math.min(...ys) - 1, max = Math.max(...ys) + 1;
   const span = max - min || 1;
   ctx.strokeStyle = 'rgba(148,163,184,0.35)';
   ctx.lineWidth = 1;
-  const goal = weightGoalLbs();
-  if (goal && goal >= min && goal <= max) {
+  if (goal) {
     const gy = h - 8 - ((goal - min) / span) * (h - 16);
     ctx.setLineDash([4, 4]);
     ctx.beginPath(); ctx.moveTo(8, gy); ctx.lineTo(w - 8, gy); ctx.stroke();
