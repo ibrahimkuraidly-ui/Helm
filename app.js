@@ -955,7 +955,7 @@ async function loadDashboard(silent = false) {
     }
 
     if (goals.length) {
-      html += `<div class="card"><div class="card-title">Savings Goals</div>`;
+      html += `<div class="card"><div class="card-title">Goals</div>`;
       goals.slice(0, 3).forEach(g => {
         const gp = goalProgress(g);
         const p  = pct(gp.progress, gp.target);
@@ -1672,7 +1672,7 @@ async function loadSavings(silent = false) {
     const totalTarget    = goals.reduce((s, g) => s + goalProgress(g).target, 0);
 
     let html = `<div class="page-header">
-      <span class="section-title">Savings Goals</span>
+      <span class="section-title">Goals</span>
       <button class="btn btn-primary btn-sm" onclick="openAddGoal()">+ Add Goal</button>
     </div>`;
 
@@ -1785,7 +1785,7 @@ function openAddGoal() {
   document.getElementById('modal-root').innerHTML = `
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal">
-        <div class="modal-title">New Savings Goal</div>
+        <div class="modal-title">New Goal</div>
         <div class="field"><label>Goal Name</label><input type="text" id="g-name" placeholder="e.g. Emergency Fund, Vacation"></div>
         <div class="field"><label>Target Amount</label><input type="number" id="g-target" placeholder="0.00" step="0.01" min="0" inputmode="decimal"></div>
         <div class="field"><label>Starting Amount</label><input type="number" id="g-current" placeholder="0.00" step="0.01" min="0" value="0" inputmode="decimal"></div>
@@ -1814,7 +1814,7 @@ function openDeposit(id, current) {
   document.getElementById('modal-root').innerHTML = `
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal">
-        <div class="modal-title">Add to Savings</div>
+        <div class="modal-title">Add to Goal</div>
         <div class="field"><label>Current Balance: ${privVal(fmt(current))}</label></div>
         <div class="field"><label>Deposit Amount</label><input type="number" id="dep-amount" placeholder="0.00" step="0.01" min="0" inputmode="decimal"></div>
         <div class="modal-actions">
@@ -1840,7 +1840,7 @@ function openWithdraw(id, current) {
   document.getElementById('modal-root').innerHTML = `
     <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
       <div class="modal">
-        <div class="modal-title">Withdraw from Savings</div>
+        <div class="modal-title">Withdraw from Goal</div>
         <div class="field"><label>Current Balance: ${privVal(fmt(current))}</label></div>
         <div class="field"><label>Withdraw Amount</label><input type="number" id="wdr-amount" placeholder="0.00" step="0.01" min="0" inputmode="decimal"></div>
         <div class="modal-actions">
