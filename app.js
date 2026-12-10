@@ -454,6 +454,22 @@ function applyCycleBudgetLimits(map, ym) {
   if (subs != null) map['Subscriptions'] = subs;
   return map;
 }
+
+// On his Phone Bill turn the scheduled budget stays $200 (turn rotation checks === 200).
+// If the bill comes in a few cents higher, treat the effective budget as what was spent
+// so the card, alerts, needs totals, and Normal Spending / Available to Spend stay consistent.
+function effectivePhoneBillBudget(ym, spent) {
+  const base = phoneBillBudgetFor(ym);
+  if (base !== 200) return base;
+  const s = typeof round2 === 'function' ? round2(spent) : Math.round((Number(spent) || 0) * 100) / 100;
+  return Math.max(200, s);
+}
+
+function applyEffectivePhoneBillBudget(map, ym, spent) {
+  if (phoneBillBudgetFor(ym) !== 200) return map;
+  map['Phone Bill'] = effectivePhoneBillBudget(ym, spent);
+  return map;
+}
 function nextPhoneBillTurnStart(ym) {
   let cursor = ym;
   if (phoneBillBudgetFor(cursor) === 200) cursor = nextMonth(cursor);
@@ -827,6 +843,7 @@ async function loadDashboard(silent = false) {
     const budgetMap = {};
     budgets.forEach(b => { budgetMap[b.category] = parseFloat(b.limit_amount); });
     applyCycleBudgetLimits(budgetMap, _activeMonth);
+    applyEffectivePhoneBillBudget(budgetMap, _activeMonth, byCat['Phone Bill'] || 0);
 
     // Available to spend: Normal Spending + Groceries remaining (Sara Allowance is sent to her account, so it is tracked separately)
     const totalBudgeted  = BUDGET_ITEMS.reduce((s, cat) => s + (budgetMap[cat] || 0), 0);
@@ -1472,6 +1489,11 @@ async function loadBudget(silent = false) {
       const scheduled = scheduledBudgetAmount(b.category, _activeMonth);
       if (scheduled != null) b.limit_amount = scheduled;
     });
+    ordered.forEach(b => {
+      if (b.category === 'Phone Bill') {
+        b.limit_amount = effectivePhoneBillBudget(_activeMonth, spentMap['Phone Bill'] || 0) ?? b.limit_amount;
+      }
+    });
 
     // Active income goal — match against active month's cycle
     const [by, bm] = _activeMonth.split('-').map(Number);
@@ -1521,6 +1543,7 @@ async function loadBudget(silent = false) {
       const budget = parseFloat(b.limit_amount);
       const spent  = spentMap[b.category] || 0;
       const p      = budget > 0 ? pct(spent, budget) : 0;
+      const overBudget = budget > 0 && spent - budget > 0.001;
       html += `
         <div class="card" style="margin-bottom:8px">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
@@ -1540,7 +1563,7 @@ async function loadBudget(silent = false) {
             ? `<div class="hint-text" style="margin:4px 0 0">${hospitalBillHint(_activeMonth)}</div>`
             : ''}
           ${budget > 0 ? `
-          <div class="progress-bar"><div class="progress-fill ${p >= 100 ? 'over' : p >= 80 ? 'warn' : 'safe'}" style="width:${p}%"></div></div>
+          <div class="progress-bar"><div class="progress-fill ${overBudget ? 'over' : p >= 80 ? 'warn' : 'safe'}" style="width:${p}%"></div></div>
           <div style="text-align:right;font-size:11px;color:var(--muted);margin-top:3px">${p}%</div>
           ` : ''}
         </div>`;
