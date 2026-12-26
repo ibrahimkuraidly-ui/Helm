@@ -135,7 +135,6 @@ function showLogin() {
   document.getElementById('login-screen').classList.remove('hidden');
   document.getElementById('app-header').style.display = 'none';
   document.getElementById('tab-bar-finance').style.display = 'none';
-  document.getElementById('tab-bar-invest').style.display = 'none';
   document.getElementById('tab-bar-health').style.display = 'none';
   document.getElementById('content').style.display = 'none';
   ['workout-fab'].forEach(id => { const f = document.getElementById(id); if (f) f.style.display = 'none'; });
@@ -155,7 +154,8 @@ function showApp() {
   const savedApp = localStorage.getItem('helm-app') || 'finance';
   _currentApp = savedApp;
   document.getElementById('tab-bar-finance').style.display = savedApp === 'finance' ? '' : 'none';
-  document.getElementById('tab-bar-invest').style.display = savedApp === 'invest' ? '' : 'none';
+  // Investments has only the Portfolio view now (Markets and Picks were removed), so no sub-tab bar.
+  document.body.classList.toggle('no-tabbar', savedApp === 'invest');
   document.getElementById('tab-bar-health').style.display = 'none';
   // Force correct icon-only content (guards against stale cached HTML)
   document.getElementById('opt-finance').innerHTML = '$';
@@ -165,7 +165,7 @@ function showApp() {
   document.getElementById('opt-invest').classList.toggle('active', savedApp === 'invest');
   document.getElementById('opt-health').classList.toggle('active', savedApp === 'health');
   const savedTab = savedApp === 'invest'
-    ? (localStorage.getItem('helm-invest-tab')  || 'portfolio')
+    ? 'portfolio'
     : savedApp === 'health'
     ? 'workout'
     : (localStorage.getItem('helm-finance-tab') || 'dashboard');
@@ -187,14 +187,14 @@ function switchApp(app) {
   document.getElementById('opt-invest').classList.toggle('active', app === 'invest');
   document.getElementById('opt-health').classList.toggle('active', app === 'health');
   document.getElementById('tab-bar-finance').style.display = app === 'finance' ? '' : 'none';
-  document.getElementById('tab-bar-invest').style.display = app === 'invest' ? '' : 'none';
+  document.body.classList.toggle('no-tabbar', app === 'invest');
   document.getElementById('tab-bar-health').style.display = 'none';
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   if (app === 'finance') {
     activateTab(localStorage.getItem('helm-finance-tab') || 'dashboard');
   } else if (app === 'invest') {
-    activateTab(localStorage.getItem('helm-invest-tab') || 'portfolio');
+    activateTab('portfolio');
   } else {
     activateTab('workout');
   }
@@ -772,7 +772,7 @@ document.querySelectorAll('.tab[data-tab]').forEach(btn => {
     localStorage.setItem('mybudget-tab', tab);
     if (['dashboard','transactions','budget','savings'].includes(tab)) {
       localStorage.setItem('helm-finance-tab', tab);
-    } else if (['portfolio','markets','picks'].includes(tab)) {
+    } else if (tab === 'portfolio') {
       localStorage.setItem('helm-invest-tab', tab);
     } else {
       localStorage.setItem('helm-health-tab', 'workout');
@@ -788,20 +788,17 @@ function activateTab(tab) {
   const page = document.getElementById('page-' + tab);
   if (page) page.classList.add('active');
   const monthChanged = _tabLoadedMonth[tab] && _tabLoadedMonth[tab] !== _activeMonth;
-  if (tab !== 'markets' && !monthChanged && Date.now() - (_tabLastLoad[tab] || 0) < 45000) return;
+  if (!monthChanged && Date.now() - (_tabLastLoad[tab] || 0) < 45000) return;
   loadPage(tab);
 }
 
 function loadPage(tab) {
-  if (tab !== 'markets') { clearTimeout(_marketsTimer); _marketsTimer = null; }
   switch (tab) {
     case 'dashboard':    loadDashboard();    break;
     case 'transactions': loadTransactions(); break;
     case 'budget':       loadBudget();       break;
     case 'savings':      loadSavings();      break;
     case 'portfolio':    loadPortfolio();    break;
-    case 'markets':      loadMarkets();      break;
-    case 'picks':        loadPicks();        break;
     case 'workout':      loadWorkout();      break;
   }
 }
@@ -2350,7 +2347,6 @@ function renderPortfolioChart() {
   });
 }
 
-let _marketsTimer = null;
 let _goldTimer = null;
 
 function fetchGoldPrice() {
@@ -2861,30 +2857,11 @@ async function submitSetIncome(existingId) {
   } catch (e) { showToast(e.message, 'error'); }
 }
 
-// ─── Markets ──────────────────────────────────────────────────────────────────
-
-const MARKET_CRYPTOS = [
-  { sym: 'BTC',  name: 'Bitcoin',   cpSym: 'BTC'  },
-  { sym: 'ETH',  name: 'Ethereum',  cpSym: 'ETH'  },
-  { sym: 'SOL',  name: 'Solana',    cpSym: 'SOL'  },
-  { sym: 'XRP',  name: 'XRP',       cpSym: 'XRP'  },
-  { sym: 'BNB',  name: 'BNB',       cpSym: 'BNB'  },
-  { sym: 'ADA',  name: 'Cardano',   cpSym: 'ADA'  },
-  { sym: 'AVAX', name: 'Avalanche', cpSym: 'AVAX' },
-  { sym: 'POL',  name: 'Polygon',   cpSym: 'MATIC' }, // CoinPaprika still uses MATIC
-  { sym: 'CRO',  name: 'Cronos',    cpSym: 'CRO'  },
-];
-
+// Shared by the crypto snapshot updates and stock quotes.
 // Coins sourced from CoinGecko (not on CoinPaprika)
 const COINGECKO_COINS = [
   { sym: 'CDCETH', name: 'CDC Staked ETH', cgId: 'crypto-com-staked-eth' },
 ];
-
-function fmtMarketCap(n) {
-  if (n >= 1e12) return '$' + (n / 1e12).toFixed(2) + 'T';
-  if (n >= 1e9)  return '$' + (n / 1e9).toFixed(1) + 'B';
-  return '$' + (n / 1e6).toFixed(0) + 'M';
-}
 
 function fetchJSON(url, ms = 8000) {
   const ctrl = new AbortController();
@@ -2892,352 +2869,6 @@ function fetchJSON(url, ms = 8000) {
   return fetch(url, { signal: ctrl.signal, cache: 'no-store' })
     .then(r => { clearTimeout(t); if (!r.ok) throw new Error(r.status); return r.json(); })
     .catch(e => { clearTimeout(t); throw e; });
-}
-
-async function loadMarkets(silent = false) {
-  hideFab();
-  const el = document.getElementById('markets-content');
-  if (!silent || !el.innerHTML.trim() || el.querySelector('.loading-spinner') || el.querySelector('.empty-state')) {
-    el.innerHTML = '<div class="loading-spinner"><div class="spinner"></div></div>';
-    silent = false;
-  }
-  try {
-    const cgIds = COINGECKO_COINS.map(c => c.cgId).join(',');
-    const [cpTickersResult, fngResult, cpGlobalResult, cgResult] = await Promise.allSettled([
-      fetchJSON('https://api.coinpaprika.com/v1/tickers?quotes=USD&limit=2000'),
-      fetchJSON('https://api.alternative.me/fng/'),
-      fetchJSON('https://api.coinpaprika.com/v1/global'),
-      fetchJSON(`https://api.coingecko.com/api/v3/simple/price?ids=${cgIds}&vs_currencies=usd&include_24hr_change=true`),
-    ]);
-
-    // Build symbol → ticker map from CoinPaprika
-    const cpTickers = cpTickersResult.status === 'fulfilled' ? cpTickersResult.value : [];
-    const tickerMap = {};
-    cpTickers.forEach(t => { if (!tickerMap[t.symbol]) tickerMap[t.symbol] = t; });
-
-    const fng      = fngResult.status      === 'fulfilled' ? fngResult.value?.data?.[0] : null;
-    const cpGlobal = cpGlobalResult.status === 'fulfilled' ? cpGlobalResult.value : null;
-
-    const watch = getWatchlist();
-    const stockQuotes = await fetchStockQuotes(watch).catch(() => ({}));
-    const updatedAt = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    let html = `<div class="page-header">
-      <span class="section-title">Markets</span>
-      <button class="btn btn-sm btn-secondary" onclick="loadMarkets()">↻ Refresh</button>
-    </div>
-    <div style="font-size:11px;color:var(--muted);text-align:right;margin-bottom:8px" id="markets-updated">Updated ${updatedAt}</div>`;
-    html += quotesConfig().key ? stocksCardHtml(stockQuotes, watch) : stocksSetupHtml();
-
-    // ── Market Overview (from CoinPaprika global) ──
-    if (cpGlobal) {
-      const totalMcap = cpGlobal.market_cap_usd;
-      const btcDom    = cpGlobal.bitcoin_dominance_percentage;
-      html += `<div class="card">
-        <div class="card-title">Market Overview</div>
-        <div style="display:flex;justify-content:space-between;align-items:center">
-          <div>
-            <div style="font-size:11px;color:var(--muted);margin-bottom:3px">Total Market Cap</div>
-            <div style="font-size:20px;font-weight:800">${fmtMarketCap(totalMcap)}</div>
-          </div>
-          <div style="text-align:right">
-            <div style="font-size:11px;color:var(--muted);margin-bottom:3px">BTC Dominance</div>
-            <div style="font-size:16px;font-weight:700;color:var(--yellow)">${btcDom != null ? btcDom.toFixed(1) + '%' : '—'}</div>
-          </div>
-        </div>
-      </div>`;
-    }
-
-    // ── Fear & Greed ──
-    if (fng) {
-      const val      = parseInt(fng.value);
-      const label    = fng.value_classification;
-      const fngColor = val <= 25 ? 'var(--red)' : val <= 45 ? 'var(--orange)' : val <= 55 ? 'var(--yellow)' : 'var(--green)';
-      html += `<div class="card">
-        <div class="card-title">Fear & Greed Index</div>
-        <div style="display:flex;align-items:center;gap:16px">
-          <div style="font-size:40px;font-weight:800;color:${fngColor};line-height:1">${val}</div>
-          <div>
-            <div style="font-size:16px;font-weight:700;color:${fngColor}">${label}</div>
-            <div style="font-size:11px;color:var(--muted);margin-top:2px">Crypto Sentiment</div>
-          </div>
-        </div>
-        <div style="margin-top:12px;background:linear-gradient(to right,#ef4444,#f97316,#f59e0b,#22c55e);border-radius:4px;height:6px;position:relative">
-          <div style="position:absolute;top:-4px;left:calc(${val}% - 6px);width:12px;height:12px;background:#fff;border-radius:50%;border:2px solid ${fngColor}"></div>
-        </div>
-        <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--muted);margin-top:4px"><span>Fear</span><span>Greed</span></div>
-      </div>`;
-    }
-
-    // ── Crypto Prices (from CoinPaprika) ──
-    html += `<div class="card"><div class="card-title">Crypto</div>`;
-    const anyPrices = cpTickers.length > 0;
-    if (anyPrices) {
-      MARKET_CRYPTOS.forEach(c => {
-        const t = tickerMap[c.cpSym];
-        if (!t) return;
-        const price  = t.quotes?.USD?.price;
-        const change = t.quotes?.USD?.percent_change_24h;
-        if (price == null) return;
-        const priceStr   = price >= 1
-          ? '$' + price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-          : '$' + price.toFixed(4);
-        const changeStr  = (change >= 0 ? '+' : '') + change.toFixed(2) + '%';
-        const changeColor = change >= 0 ? 'var(--green)' : 'var(--red)';
-        html += `<div class="list-item">
-          <div class="list-item-left">
-            <div class="list-item-title">${c.name}</div>
-            <div class="list-item-sub">${c.sym}</div>
-          </div>
-          <div class="list-item-right">
-            <div style="font-size:15px;font-weight:700">${priceStr}</div>
-            <div style="font-size:12px;color:${changeColor}">${changeStr}</div>
-          </div>
-        </div>`;
-      });
-    } else {
-      html += `<div style="color:var(--muted);font-size:13px;padding:8px 0">Prices unavailable — tap refresh</div>`;
-    }
-    html += `</div>`;
-
-    // ── CoinGecko coins (staking tokens etc.) ──
-    const cgData = cgResult.status === 'fulfilled' ? cgResult.value : {};
-    const cgRows = COINGECKO_COINS.filter(c => cgData[c.cgId]?.usd != null);
-    if (cgRows.length) {
-      html += `<div class="card"><div class="card-title">Staking</div>`;
-      cgRows.forEach(c => {
-        const price  = cgData[c.cgId].usd;
-        const change = cgData[c.cgId].usd_24h_change;
-        const priceStr   = price >= 1
-          ? '$' + price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-          : '$' + price.toFixed(4);
-        const changeStr  = (change >= 0 ? '+' : '') + change.toFixed(2) + '%';
-        const changeColor = change >= 0 ? 'var(--green)' : 'var(--red)';
-        html += `<div class="list-item">
-          <div class="list-item-left">
-            <div class="list-item-title">${c.name}</div>
-            <div class="list-item-sub">${c.sym}</div>
-          </div>
-          <div class="list-item-right">
-            <div style="font-size:15px;font-weight:700">${priceStr}</div>
-            <div style="font-size:12px;color:${changeColor}">${changeStr}</div>
-          </div>
-        </div>`;
-      });
-      html += `</div>`;
-    }
-
-    el.innerHTML = html;
-  } catch (e) {
-    if (!silent) el.innerHTML = `<div class="empty-state"><div class="empty-state-text">Error loading — tap refresh</div></div>`;
-  }
-
-  // Auto-refresh every 5 min, quietly (no spinner) so a flaky connection isn't wiped
-  clearTimeout(_marketsTimer);
-  _marketsTimer = setTimeout(() => loadMarkets(true), 300000);
-}
-
-// ─── Daily Picks ──────────────────────────────────────────────────────────────
-
-const GROQ_PICKS_KEY = 'helm-picks-v1';
-
-async function loadPicks() {
-  hideFab();
-  const el = document.getElementById('picks-content');
-  let apiKey = await resolveGroqKey();
-
-  if (!apiKey) {
-    el.innerHTML = `
-      <div class="page-header"><span class="section-title">Daily Picks</span></div>
-      <div class="card">
-        <div class="card-title">One-time Setup</div>
-        <div style="font-size:13px;color:var(--muted);line-height:1.7;margin-bottom:16px">
-          Daily Picks uses Groq AI to analyze today's live market data and suggest what to watch or buy.<br><br>
-          Get a <strong style="color:var(--text)">free API key</strong> from <strong style="color:var(--accent)">console.groq.com</strong> — no credit card needed.
-        </div>
-        <div class="field">
-          <label>Groq API Key</label>
-          <input type="password" id="groq-key-input" placeholder="gsk_..." autocomplete="off">
-        </div>
-        <button class="btn btn-primary" style="width:100%;padding:13px" onclick="saveGroqKey()">Save & Generate Today's Picks</button>
-      </div>`;
-    return;
-  }
-
-  const today = localToday();
-  const cache = JSON.parse(localStorage.getItem(GROQ_PICKS_KEY) || 'null');
-  if (cache && cache.date === today && cache.text) {
-    renderPicks(el, cache.text, cache.time, true);
-    return;
-  }
-
-  el.innerHTML = `
-    <div class="page-header"><span class="section-title">Daily Picks</span></div>
-    <div class="card" style="text-align:center;padding:36px 20px">
-      <div class="spinner" style="margin:0 auto 16px"></div>
-      <div style="font-size:14px;font-weight:600;margin-bottom:6px">Analyzing today's market...</div>
-      <div style="font-size:12px;color:var(--muted)">Groq AI is crunching live market data</div>
-    </div>`;
-
-  try {
-    const text = await fetchGroqPicks(apiKey);
-    const time = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-    localStorage.setItem(GROQ_PICKS_KEY, JSON.stringify({ date: today, text, time }));
-    renderPicks(el, text, time, false);
-  } catch (e) {
-    el.innerHTML = `
-      <div class="page-header">
-        <span class="section-title">Daily Picks</span>
-        <button class="btn btn-sm btn-danger" onclick="clearGroqKey()">Reset Key</button>
-      </div>
-      <div class="empty-state">
-        <div class="empty-state-icon">⚠️</div>
-        <div class="empty-state-text" style="color:var(--red)">${e.message || 'Failed to load picks'}</div>
-        <button class="btn btn-secondary btn-sm" style="margin-top:16px" onclick="loadPicks()">Try Again</button>
-      </div>`;
-  }
-}
-
-async function fetchGroqPicks(apiKey) {
-  const today = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-
-  // Gather live market data to pass as context
-  let marketContext = '';
-  try {
-    const [cpRes, fngRes, globalRes] = await Promise.allSettled([
-      fetchJSON('https://api.coinpaprika.com/v1/tickers?quotes=USD&limit=100'),
-      fetchJSON('https://api.alternative.me/fng/'),
-      fetchJSON('https://api.coinpaprika.com/v1/global'),
-    ]);
-    const tickers = cpRes.status === 'fulfilled' ? cpRes.value : [];
-    const fng     = fngRes.status === 'fulfilled' ? fngRes.value?.data?.[0] : null;
-    const global  = globalRes.status === 'fulfilled' ? globalRes.value : null;
-    const tm = {};
-    tickers.forEach(t => { tm[t.symbol] = t; });
-    const lines = [];
-    if (global) {
-      lines.push(`Total Crypto Market Cap: ${fmtMarketCap(global.market_cap_usd)}`);
-      lines.push(`BTC Dominance: ${global.bitcoin_dominance_percentage?.toFixed(1)}%`);
-    }
-    if (fng) lines.push(`Fear & Greed Index: ${fng.value} (${fng.value_classification})`);
-    lines.push('');
-    lines.push('Live crypto prices (24h change):');
-    MARKET_CRYPTOS.forEach(c => {
-      const t = tm[c.cpSym];
-      if (!t) return;
-      const p  = t.quotes?.USD?.price;
-      const ch = t.quotes?.USD?.percent_change_24h;
-      if (p == null) return;
-      const ps = p >= 1 ? '$' + p.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '$' + p.toFixed(4);
-      lines.push(`  ${c.name} (${c.sym}): ${ps} (${ch >= 0 ? '+' : ''}${ch?.toFixed(2)}%)`);
-    });
-    try {
-      const watch = getWatchlist();
-      const sq = await fetchStockQuotes(watch);
-      if (Object.keys(sq).length) {
-        lines.push('');
-        lines.push('Live stock prices:');
-        watch.forEach(sym => {
-          const q = sq[sym];
-          if (q) lines.push(`  ${sym}: ${fmt(q.price)}${q.changePct != null && !isNaN(q.changePct) ? ` (${q.changePct >= 0 ? '+' : ''}${q.changePct.toFixed(2)}%)` : ''}`);
-        });
-      }
-    } catch (_) {}
-    try {
-      const side = await sideAccountPromptContext();
-      if (side) { lines.push(''); lines.push(side); }
-    } catch (_) {}
-    marketContext = lines.join('\n');
-  } catch (_) {}
-
-  const prompt = `Today is ${today}. You are a sharp financial analyst giving daily investment suggestions for Ibrahim's personal trading account.
-
-Here is today's live market data and his account:
-${marketContext || '(market data unavailable — use your general knowledge)'}
-
-Respect his rules strictly: 3–5% profit targets, about one third of the account per trade ($100–150 for penny stocks), and NEVER suggest a stop-loss. If something drops, he holds until it returns to at least what he paid. Staked SOL is separate — do not treat it as trading cash.
-
-Based on these market conditions, his open positions and orders, and your knowledge of macro trends, give exactly 3 investment suggestions for today. Cover a mix of asset types (crypto, stock, commodity/ETF) where relevant.
-
-Format each one exactly like this:
-
-🟢 BUY / 🟡 WATCH / 🔴 AVOID
-**Asset Name (TICKER)** — Type (Crypto / Stock / Commodity / ETF)
-2-3 sentences of clear reasoning based on the data and market context above.
-
----
-
-After the 3 picks, end with:
-**Market Mood:** one sentence on today's overall market sentiment based on the data.
-
-*Not financial advice. Always do your own research.*`;
-
-  const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: 'llama-3.3-70b-versatile',
-      messages: [{ role: 'user', content: prompt }],
-      temperature: 0.7,
-      max_tokens: 1200,
-    })
-  });
-
-  if (!resp.ok) {
-    const err = await resp.json().catch(() => ({}));
-    throw new Error(err.error?.message || `Groq API error ${resp.status}`);
-  }
-  const data = await resp.json();
-  const text = data.choices?.[0]?.message?.content;
-  if (!text) throw new Error('No response from Groq — check your API key.');
-  return text;
-}
-
-function renderPicks(el, text, time, fromCache) {
-  const safe = text
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
-    .replace(/🟢/g, '<span style="color:var(--green);font-size:16px">🟢</span>')
-    .replace(/🟡/g, '<span style="color:var(--yellow);font-size:16px">🟡</span>')
-    .replace(/🔴/g, '<span style="color:var(--red);font-size:16px">🔴</span>')
-    .replace(/^---$/gm, '<div style="border-top:1px solid var(--border);margin:14px 0"></div>')
-    .replace(/\n/g, '<br>');
-
-  el.innerHTML = `
-    <div class="page-header">
-      <span class="section-title">Daily Picks</span>
-      <button class="btn btn-sm btn-secondary" onclick="forceRefreshPicks()">↻ Refresh</button>
-    </div>
-    <div style="font-size:11px;color:var(--muted);text-align:right;margin-bottom:10px">
-      ${fromCache ? 'Cached · ' : '✨ Fresh · '}Generated ${time} · Refreshes daily
-    </div>
-    <div class="card" style="font-size:13px;line-height:1.85;color:var(--text)">${safe}</div>
-    <div style="text-align:right;margin-top:10px">
-      <button class="btn btn-sm btn-secondary" style="font-size:11px;color:var(--muted)" onclick="clearGroqKey()">🔑 Change API Key</button>
-    </div>`;
-}
-
-async function saveGroqKey() {
-  const key = document.getElementById('groq-key-input')?.value.trim();
-  if (!key) { showToast('Enter your API key', 'error'); return; }
-  localStorage.setItem('helm-groq-key', key);
-  // Keep the key on this device only — strip any copy that was living on the login token
-  sb.auth.updateUser({ data: { groq_key: null } }).catch(() => {});
-  showToast('Key saved on this device', 'success');
-  loadPicks();
-}
-
-function clearGroqKey() {
-  clearGroqKeyLocalAndCloud();
-  loadPicks();
-}
-
-function forceRefreshPicks() {
-  localStorage.removeItem(GROQ_PICKS_KEY);
-  loadPicks();
 }
 
 // ─── Health: Workout ─────────────────────────────────────────────────────────

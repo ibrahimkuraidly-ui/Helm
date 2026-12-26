@@ -5,14 +5,12 @@
 //   __side_ord__   month = JSON {s,side,q,l,k}       limit_amount = limit price
 //   __weight__     month = YYYY-MM-DD                limit_amount = lbs
 // Stock quote key + watchlist live in localStorage only (never the login token).
-// Groq key also stays on-device after a one-time copy out of user_metadata.
 
 const SIDE_SEED = { cash: 650.52, pos: [{ s: 'AMZN', q: 1, c: 254.99, t: 268.74 }], ord: [{ s: 'WMT', side: 'BUY', q: 2, l: 128 }] };
 const DEFAULT_WATCHLIST = ['AMZN', 'WMT', 'SPY', 'QQQ'];
 const QUOTES_KEY = 'helm-quotes-key';
 const QUOTES_SRC = 'helm-quotes-src';
 const WATCHLIST_KEY = 'helm-watchlist';
-const GROQ_LOCAL = 'helm-groq-key';
 
 let _sideCash = 0;
 let _sidePos = [];
@@ -93,52 +91,6 @@ async function fetchStockQuotes(symbols, force = false) {
   const out = {};
   need.forEach(s => { if (map[s]) out[s] = map[s]; });
   return out;
-}
-
-function quoteLine(q) {
-  if (!q || !(q.price > 0)) return '';
-  const ch = q.changePct;
-  const chStr = ch == null || isNaN(ch) ? '' : ` <span style="color:${ch >= 0 ? 'var(--green)' : 'var(--red)'}">${ch >= 0 ? '+' : ''}${ch.toFixed(2)}%</span>`;
-  return `$${q.price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${chStr}`;
-}
-
-function stocksSetupHtml() {
-  const { key, src } = quotesConfig();
-  if (key) return '';
-  return `<div class="card" id="stocks-setup">
-    <div class="card-title">Stock quotes</div>
-    <div class="hint-text" style="margin-top:0">Markets and your side account can show live AMZN, WMT and index prices. This needs a free API key, stored only on this device — it is never saved to your account or login token.</div>
-    <div class="field"><label>Provider</label>
-      <select id="quotes-src"><option value="twelvedata" ${src !== 'finnhub' ? 'selected' : ''}>Twelve Data (twelvedata.com)</option><option value="finnhub" ${src === 'finnhub' ? 'selected' : ''}>Finnhub (finnhub.io)</option></select>
-    </div>
-    <div class="field"><label>API key</label><input type="password" id="quotes-key" placeholder="Paste key" autocomplete="off"></div>
-    <button class="btn btn-primary" style="width:100%" onclick="submitQuotesKey()">Save key</button>
-  </div>`;
-}
-
-async function submitQuotesKey() {
-  const key = document.getElementById('quotes-key')?.value.trim();
-  const src = document.getElementById('quotes-src')?.value || 'twelvedata';
-  if (!key) { showToast('Paste an API key', 'error'); return; }
-  saveQuotesConfig(key, src);
-  _quotesCache = { at: 0, map: {} };
-  showToast('Key saved on this device', 'success');
-  const tab = document.querySelector('.tab.active')?.dataset.tab;
-  if (tab === 'markets') loadMarkets(true);
-  else if (tab === 'portfolio') loadPortfolio(true);
-}
-
-function stocksCardHtml(quotes, watch) {
-  const list = (watch || getWatchlist());
-  let rows = list.map(sym => {
-    const q = quotes[sym];
-    const line = quoteLine(q);
-    return `<div class="list-item">
-      <div class="list-item-left"><div class="list-item-title">${escHtml(sym)}</div></div>
-      <div class="list-item-right">${line ? `<div style="font-size:15px;font-weight:700;text-align:right">${line}</div>` : '<div style="font-size:12px;color:var(--muted)">—</div>'}</div>
-    </div>`;
-  }).join('');
-  return `<div class="card" id="stocks-card"><div class="card-title">Stocks</div>${rows || '<div class="hint-text">No symbols in your watchlist.</div>'}</div>`;
 }
 
 // ─── Live crypto prices ──────────────────────────────────────────────────────
@@ -695,27 +647,4 @@ function drawWeightChart(canvas, logs) {
     const y = h - 8 - ((toU(l.weight) - min) / span) * (h - 16);
     ctx.beginPath(); ctx.arc(x, y, 2.5, 0, Math.PI * 2); ctx.fill();
   });
-}
-
-// ─── Groq key: copy off the login token, keep on this device ─────────────────
-
-async function resolveGroqKey() {
-  let key = localStorage.getItem(GROQ_LOCAL);
-  if (key) return key;
-  try {
-    const { data: { user } } = await sb.auth.getUser();
-    const cloud = user?.user_metadata?.groq_key;
-    if (cloud) {
-      localStorage.setItem(GROQ_LOCAL, cloud);
-      try { await sb.auth.updateUser({ data: { groq_key: null } }); } catch (_) {}
-      return cloud;
-    }
-  } catch (_) {}
-  return null;
-}
-
-function clearGroqKeyLocalAndCloud() {
-  localStorage.removeItem(GROQ_LOCAL);
-  localStorage.removeItem('helm-picks-v1');
-  sb.auth.updateUser({ data: { groq_key: null } }).catch(() => {});
 }

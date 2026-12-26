@@ -330,7 +330,6 @@ async function submitSettings() {
     invalidateFinanceTabs();
     delete _tabLastLoad['workout'];
     delete _tabLastLoad['portfolio'];
-    delete _tabLastLoad['markets'];
     reloadActiveTab();
   } catch (e) {
     showToast(e.message, 'error');
