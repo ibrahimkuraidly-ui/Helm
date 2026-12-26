@@ -831,8 +831,11 @@ async function loadDashboard(silent = false) {
       basePromises.push(apiAll('transactions', `user_id=eq.${currentUserId}&type=eq.expense&select=id,amount,description,category&order=id`));
     }
     const results = await Promise.all(basePromises);
-    const [txns, budgets, goals, allIncomeGoals, incomeTxns] = results;
+    const [txns, budgets, goalsAll, allIncomeGoals, incomeTxns] = results;
+    let goals = goalsAll;
     attachFulfillments(goals, await backfillLebanonTicket(goals, await getGoalFulfillmentMap()));
+    await loadClosedGoals();
+    goals = openGoalsOnly(goals);
     const allCardTxns = _cardBalanceCache || results[8] || [];
     if (!_cardBalanceCache && results[8]) _cardBalanceCache = results[8];
 
@@ -1457,7 +1460,7 @@ async function submitManualPerDiem() {
 let _pdOffer = null;
 async function offerPerDiemToGoal(amount, date, incomeId) {
   let goals = [];
-  try { goals = await api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=id,name,current_amount&order=created_at`); } catch (_) { return; }
+  try { goals = await api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=id,name,current_amount&order=created_at`); await loadClosedGoals(); goals = openGoalsOnly(goals); } catch (_) { return; }
   if (!goals.length) return;
   _pdOffer = { amount: round2(amount), date, incomeId, goals, busy: false };
   const opts = goals.map((g, i) => `<option value="${g.id}"${/lebanon/i.test(g.name) ? ' selected' : ''} data-i="${i}">${escHtml(g.name)} · ${privVal(fmt(g.current_amount))}</option>`).join('');
@@ -1811,14 +1814,18 @@ async function loadSavings(silent = false) {
   const el = document.getElementById('savings-content');
   if (!silent) el.innerHTML = '<div class="loading-spinner"><div class="spinner"></div></div>';
   try {
-    const [goals, fmap] = await Promise.all([
+    const [goalsAll, fmap] = await Promise.all([
       api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=*&order=created_at`),
       getGoalFulfillmentMap(),
       loadSettings(),
       loadTripCosts().catch(() => []),
+      loadClosedGoals(),
     ]);
-    attachFulfillments(goals, await backfillLebanonTicket(goals, fmap));
-    _goalsCache = goals;
+    attachFulfillments(goalsAll, await backfillLebanonTicket(goalsAll, fmap));
+    _goalsCache = goalsAll;
+    let goals = goalsAll;
+    const closedGoalsHtml = closedGoalsSectionHtml(goals);
+    goals = openGoalsOnly(goals);
     const totalSaved     = goals.reduce((s, g) => s + goalProgress(g).saved, 0);
     const totalFulfilled = goals.reduce((s, g) => s + goalProgress(g).fulfilled, 0);
     const totalTarget    = goals.reduce((s, g) => s + goalProgress(g).target, 0);
@@ -1920,11 +1927,13 @@ async function loadSavings(silent = false) {
           <div style="text-align:right;font-size:12px;color:var(--muted);margin-top:4px">${p}% complete</div>
           ${tripOn ? tripSectionHtml(g, gp) : ''}
           ${fulfillHtml}
+          ${goalIsMet(g) ? `<button class="btn btn-secondary close-goal-btn" onclick="openCloseGoal('${g.id}')">Close goal</button>` : ''}
         </div>`;
       });
     } else {
       html += `<div class="empty-state"><div class="empty-state-icon">🎯</div><div class="empty-state-text">No savings goals yet.<br>Tap "Add Goal" to create one.</div></div>`;
     }
+    html += closedGoalsHtml;
 
     el.innerHTML = html;
     _tabLastLoad['savings'] = Date.now();
@@ -2379,7 +2388,7 @@ async function loadPortfolio(silent = false) {
       api('GET', 'investment_accounts',  `user_id=eq.${currentUserId}&select=*&order=created_at`),
       apiAll('investment_snapshots', `user_id=eq.${currentUserId}&select=*&order=date.asc,created_at.asc,id.asc`),
       api('GET', 'crypto_holdings',      `user_id=eq.${currentUserId}&select=*`).catch(() => []),
-      api('GET', 'savings_goals',        `user_id=eq.${currentUserId}&select=current_amount`).catch(() => []),
+      api('GET', 'savings_goals',        `user_id=eq.${currentUserId}&select=id,current_amount`).catch(() => []),
       loadEfWithdrawals(),
     ]);
     _accountsCache = accounts;
@@ -2438,7 +2447,8 @@ async function loadPortfolio(silent = false) {
     const latestByAcct = {};
     snapshots.forEach(s => { latestByAcct[s.account_id] = parseFloat(s.balance); });
     const total = Object.values(latestByAcct).reduce((a, b) => a + b, 0);
-    const savingsTotal = savingsGoals.reduce((s, g) => s + parseFloat(g.current_amount || 0), 0);
+    await loadClosedGoals();
+    const savingsTotal = openGoalsOnly(savingsGoals).reduce((s, g) => s + parseFloat(g.current_amount || 0), 0);
     const netWorth = total + savingsTotal;
 
     // Portfolio chart: sum all balances per date

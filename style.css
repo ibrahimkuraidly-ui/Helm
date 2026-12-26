@@ -579,3 +579,14 @@ header { box-shadow: inset 0 -2px 0 #ff4d15; border-bottom-color: #3a3d44; }
 /* Emergency fund withdrawals */
 .ef-list { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 8px; }
 .ef-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); padding: 3px 0; }
+
+/* Close goal / completed goals */
+.close-goal-btn { width: 100%; margin-top: 10px; }
+.close-opt { display: flex; align-items: center; gap: 8px; font-size: 14px; padding: 7px 0; cursor: pointer; }
+.close-opt input { accent-color: var(--accent); width: 18px; height: 18px; flex-shrink: 0; }
+.close-sub { margin: 0 0 6px 26px; }
+.close-sub select { width: 100%; padding: 10px; background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px; color: var(--text); font-size: 15px; }
+.closed-goals { margin-top: 14px; }
+.closed-goals > summary { cursor: pointer; font-size: 14px; font-weight: 700; color: var(--muted); padding: 8px 0; }
+.closed-goal-card { opacity: 0.85; margin-top: 8px; }
+.closed-badge { font-size: 11px; color: var(--green); font-weight: 700; white-space: nowrap; }
