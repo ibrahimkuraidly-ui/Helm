@@ -163,6 +163,8 @@ async function openSettings() {
   try {
     await loadSettings(true);
     goals = await api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=id,name&order=created_at`);
+    await loadClosedGoals();
+    goals = openGoalsOnly(goals);
   } catch (e) { showToast(e.message, 'error'); }
   _goalsCache = goals;
   const s = _settings || normalizeSettings(null);
@@ -828,7 +830,9 @@ async function checkMonthRollover() {
       loadSettings(true),
       api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=*&order=created_at`),
       computeRolloverSurplus(cycle),
+      loadClosedGoals(),
     ]);
+    goals = openGoalsOnly(goals);
     if (surplus == null || surplus <= 0 || !goals.length) { await markRolloverDone(cycle); return; }
     if (settings.rollover.mode === 'off') { await markRolloverDone(cycle); return; }
     const plan = buildRolloverPlan(settings, goals, surplus);
@@ -1390,8 +1394,12 @@ async function clearCashItemPaid(key) {
 let _efWithdrawals = [];
 async function loadEfWithdrawals() {
   try {
-    const rows = await api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__ef_wd__&select=*&order=created_at.desc`);
-    _efWithdrawals = rows.map(r => { const m = parseJSONSafe(r.month); return { id: r.id, acct: m.a, date: m.d, note: m.n || '', snap: m.s || null, amount: parseFloat(r.limit_amount) || 0 }; });
+    const [rows, notes] = await Promise.all([
+      api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__ef_wd__&select=*&order=created_at.desc`),
+      api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__acct_note__&select=*&order=created_at.desc`).catch(() => []),
+    ]);
+    const map = r => { const m = parseJSONSafe(r.month); return { id: r.id, acct: m.a, date: m.d, note: m.n || '', snap: m.s || null, amount: parseFloat(r.limit_amount) || 0, at: r.created_at || '' }; };
+    _efWithdrawals = [...rows.map(map), ...notes.map(r => ({ ...map(r), deposit: true }))].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.at).localeCompare(String(a.at)));
   } catch (_) { _efWithdrawals = []; }
   return _efWithdrawals;
 }
@@ -1399,7 +1407,8 @@ async function loadEfWithdrawals() {
 function efWithdrawalsHtml(acctId) {
   const mine = _efWithdrawals.filter(w => w.acct === acctId).slice(0, 3);
   if (!mine.length) return '';
-  return `<div class="ef-list"><div class="fulfill-list-title">Withdrawals</div>${mine.map(w => `<div class="ef-row"><span>${w.date ? fmtDate(w.date) : ''} · ${escHtml(w.note || 'Withdrawal')}</span><span style="color:var(--red);font-weight:700;flex-shrink:0">−${privVal(fmt(w.amount))}</span></div>`).join('')}</div>`;
+  const title = mine.every(w => w.deposit) ? 'Deposits' : mine.some(w => w.deposit) ? 'Activity' : 'Withdrawals';
+  return `<div class="ef-list"><div class="fulfill-list-title">${title}</div>${mine.map(w => `<div class="ef-row"><span>${w.date ? fmtDate(w.date) : ''} · ${escHtml(w.note || (w.deposit ? 'Deposit' : 'Withdrawal'))}</span><span style="color:${w.deposit ? 'var(--green)' : 'var(--red)'};font-weight:700;flex-shrink:0">${w.deposit ? '+' : '−'}${privVal(fmt(w.amount))}</span></div>`).join('')}</div>`;
 }
 
 function openEfWithdraw(acctId) {
@@ -1444,4 +1453,233 @@ async function submitEfWithdraw(acctId) {
     delete _tabLastLoad['portfolio'];
     loadPortfolio(true);
   } catch (e) { if (btn) btn.disabled = false; showToast(e.message, 'error'); }
+}
+
+// ─── Close a completed goal ──────────────────────────────────────────────────
+// Storage (no schema change):
+//   __goal_closed__  month = <goalId>  limit_amount = leftover moved/left
+//                    (one row per goal; the unique key stops a double close, like the rollover claim)
+//   __goal_close__   month = JSON {g,d,s,u,t,to,n,k}  limit_amount = leftover
+//                    g goal id, d close date, s saved at close, u used so far at close, t target,
+//                    to = goal|account|income|none, n = destination name
+// The goal row itself stays (archived), and its used-so-far entries stay in goal_fulfillments.
+
+let _closedGoals = {};   // goalId → close record
+let _closedLoaded = false;
+
+async function loadClosedGoals() {
+  try {
+    const [claims, details] = await Promise.all([
+      api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__goal_closed__&select=id,month,limit_amount,created_at`),
+      api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__goal_close__&select=id,month,limit_amount,created_at&order=created_at`),
+    ]);
+    const map = {};
+    claims.forEach(c => { map[c.month] = { goalId: c.month, leftover: parseFloat(c.limit_amount) || 0, date: c.created_at ? new Date(c.created_at).toLocaleDateString('en-CA') : null, to: 'none', n: '' }; });
+    details.forEach(r => {
+      const m = parseJSONSafe(r.month);
+      if (m.g && map[m.g]) map[m.g] = { ...map[m.g], date: m.d || map[m.g].date, saved: m.s, used: m.u, target: m.t, to: m.to || 'none', n: m.n || '' };
+    });
+    _closedGoals = map;
+    _closedLoaded = true;
+  } catch (_) { if (!_closedLoaded) _closedGoals = {}; }
+  return _closedGoals;
+}
+function isGoalClosed(id) { return !!_closedGoals[id]; }
+function openGoalsOnly(goals) { return (goals || []).filter(g => !isGoalClosed(g.id)); }
+function goalIsMet(g) { const gp = goalProgress(g); return gp.target > 0 && gp.progress >= gp.target - 0.004; }
+
+function closedGoalsSectionHtml(goals) {
+  const closed = goals.filter(g => isGoalClosed(g.id));
+  if (!closed.length) return '';
+  let html = `<details class="closed-goals">
+    <summary>Completed goals (${closed.length})</summary>`;
+  closed.forEach(g => {
+    const c = _closedGoals[g.id];
+    const gp = goalProgress(g);
+    const saved = c.saved != null ? parseFloat(c.saved) : parseFloat(c.leftover || 0);
+    const used = c.used != null ? parseFloat(c.used) : gp.fulfilled;
+    const target = c.target != null ? parseFloat(c.target) : gp.target;
+    const where = c.to === 'goal' ? `Moved to ${escHtml(c.n)}`
+      : c.to === 'account' ? `Moved to ${escHtml(c.n)}`
+      : c.to === 'income' ? 'Moved back into the budget as income'
+      : 'Left out of Helm';
+    const entries = goalFulfillments(g).slice().sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+    html += `<div class="card closed-goal-card">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">
+        <div style="font-size:16px;font-weight:700">${escHtml(g.name)}</div>
+        <span class="closed-badge">✓ Closed${c.date ? ' · ' + fmtDate(c.date) : ''}</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:13px;margin-top:6px">
+        <span style="color:var(--green);font-weight:700">${privVal(fmt(saved + used))}</span>
+        <span style="color:var(--muted)">of ${privVal(fmt(target))}</span>
+      </div>
+      <div class="goal-used-row"><span>Saved at close <strong style="color:var(--text)">${privVal(fmt(saved))}</strong></span><span>Used so far <strong style="color:var(--text)">${privVal(fmt(used))}</strong></span></div>
+      ${saved > 0.004 ? `<div style="font-size:12px;color:var(--muted)">Leftover ${privVal(fmt(saved))}: ${where}</div>` : ''}
+      ${entries.length ? `<div class="fulfill-list"><div class="fulfill-list-title">Used so far</div>${entries.map(e => `<div class="fulfill-item"><div class="fulfill-item-left"><div class="fulfill-item-title">${escHtml(e.label || 'Used')}</div><div class="fulfill-item-sub">${e.date ? fmtDate(e.date) : ''}</div></div><span class="fulfill-item-amt">${privVal(fmt(e.amount))}</span></div>`).join('')}</div>` : ''}
+    </div>`;
+  });
+  html += `</details>`;
+  return html;
+}
+
+let _closeGoal = null;
+async function openCloseGoal(id) {
+  try {
+    await loadClosedGoals();
+    if (isGoalClosed(id)) { showToast('This goal is already closed', 'info'); loadSavings(true); return; }
+    const [g] = await api('GET', 'savings_goals', `id=eq.${id}&select=*`);
+    if (!g) { showToast('Goal not found', 'error'); return; }
+    const fmap = await getGoalFulfillmentMap();
+    attachFulfillments([g], fmap);
+    if (!goalIsMet(g)) { showToast('This goal is not completed yet', 'info'); return; }
+    const gp = goalProgress(g);
+    const [allGoals, accounts] = await Promise.all([
+      api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=id,name,current_amount&order=created_at`),
+      gp.saved > 0.004 ? api('GET', 'investment_accounts', `user_id=eq.${currentUserId}&select=id,name,institution,account_type&order=created_at`) : Promise.resolve([]),
+    ]);
+    const others = openGoalsOnly(allGoals).filter(x => x.id !== id);
+    _closeGoal = { id, goal: g, gp, others, accounts: accounts.filter(a => a.account_type !== 'Crypto'), busy: false };
+    const leftover = gp.saved > 0.004;
+    const radio = (val, label, checked) => `<label class="close-opt"><input type="radio" name="cg-dest" value="${val}" ${checked ? 'checked' : ''} onchange="closeGoalDestChanged()">${label}</label>`;
+    let opts = '';
+    if (leftover) {
+      opts = `<div style="font-size:14px;margin-bottom:8px"><strong>${privVal(fmt(gp.saved))}</strong> is still saved in this goal. Where should it go?</div>`;
+      if (others.length) {
+        opts += radio('goal', 'Another goal', true);
+        opts += `<div id="cg-goal-wrap" class="close-sub"><select id="cg-goal">${others.map(x => `<option value="${x.id}">${escHtml(x.name)} · ${privVal(fmt(x.current_amount))}</option>`).join('')}</select></div>`;
+      }
+      if (_closeGoal.accounts.length) {
+        opts += radio('account', 'An Investments account (e.g. savings)', !others.length);
+        opts += `<div id="cg-acct-wrap" class="close-sub" style="${others.length ? 'display:none' : ''}"><select id="cg-acct">${_closeGoal.accounts.map(a => `<option value="${a.id}"${/3\.2%/.test(a.name) ? ' selected' : ''}>${escHtml(a.name)}${a.institution ? ' · ' + escHtml(a.institution) : ''}</option>`).join('')}</select></div>`;
+      }
+      opts += radio('income', 'Back into this budget cycle as extra income', false);
+      opts += radio('none', 'Leave it out of Helm — just close the goal', false);
+    }
+    const s = await loadSettings();
+    const ro = s.rollover;
+    const roHit = (ro.mode === 'goal' && ro.goal_id === id) || (ro.mode === 'split' && ro.splits[id] > 0);
+    document.getElementById('modal-root').innerHTML = `
+      <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+        <div class="modal">
+          <div class="modal-title">Close ${escHtml(g.name)}?</div>
+          <div class="hint-text" style="margin-top:-8px">Saved ${privVal(fmt(gp.saved))} · Used so far ${privVal(fmt(gp.fulfilled))} · Target ${privVal(fmt(gp.target))}. The goal moves to Completed goals with its history. Nothing is deleted.</div>
+          ${opts}
+          ${roHit ? `<div class="hint-text" style="color:var(--orange)">Your month-end rollover sends leftover budget money to this goal. After closing, rollover switches to "Ask me each month".</div>` : ''}
+          <div class="modal-actions">
+            <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+            <button class="btn btn-primary" id="cg-confirm" onclick="submitCloseGoal()">Close goal</button>
+          </div>
+        </div>
+      </div>`;
+  } catch (e) { showToast(e.message, 'error'); }
+}
+
+function closeGoalDestChanged() {
+  const v = document.querySelector('input[name="cg-dest"]:checked')?.value;
+  const gw = document.getElementById('cg-goal-wrap'), aw = document.getElementById('cg-acct-wrap');
+  if (gw) gw.style.display = v === 'goal' ? '' : 'none';
+  if (aw) aw.style.display = v === 'account' ? '' : 'none';
+}
+
+const _goalClosing = new Set();
+async function submitCloseGoal() {
+  const c = _closeGoal;
+  if (!c || c.busy || _goalClosing.has(c.id)) return;
+  const leftover = c.gp.saved > 0.004 ? round2(c.gp.saved) : 0;
+  let dest = 'none', destId = null, destName = '';
+  if (leftover > 0) {
+    dest = document.querySelector('input[name="cg-dest"]:checked')?.value || 'none';
+    if (dest === 'goal') {
+      destId = document.getElementById('cg-goal')?.value;
+      const o = c.others.find(x => x.id === destId);
+      if (!o) { showToast('Pick a goal', 'error'); return; }
+      destName = o.name;
+    } else if (dest === 'account') {
+      destId = document.getElementById('cg-acct')?.value;
+      const a = c.accounts.find(x => x.id === destId);
+      if (!a) { showToast('Pick an account', 'error'); return; }
+      destName = a.name;
+    }
+  }
+  c.busy = true;
+  _goalClosing.add(c.id);
+  const btn = document.getElementById('cg-confirm');
+  if (btn) { btn.disabled = true; btn.textContent = 'Closing…'; }
+  let claim = null;
+  const undo = [];
+  try {
+    // Claim first: the unique (user, month, category) key means a second tap or device fails here.
+    try {
+      [claim] = await api('POST', 'budgets', '', { user_id: currentUserId, category: '__goal_closed__', month: c.id, limit_amount: leftover });
+    } catch (_) {
+      await loadClosedGoals();
+      if (isGoalClosed(c.id)) { closeModal(); showToast('This goal is already closed', 'info'); loadSavings(true); return; }
+      throw new Error('Could not close the goal — try again');
+    }
+    // Re-read the saved balance right before moving it.
+    const [fresh] = await api('GET', 'savings_goals', `id=eq.${c.id}&select=current_amount`);
+    const savedNow = round2(parseFloat(fresh?.current_amount || 0));
+    if (Math.abs(savedNow - leftover) > 0.004) throw new Error('The saved balance changed — open Close goal again');
+
+    if (leftover > 0 && dest !== 'none') {
+      if (dest === 'goal') {
+        await loadClosedGoals();
+        if (isGoalClosed(destId)) throw new Error('That goal is closed');
+        const [t] = await api('GET', 'savings_goals', `id=eq.${destId}&select=current_amount`);
+        if (!t) throw new Error('That goal was not found');
+        const before = round2(parseFloat(t.current_amount || 0));
+        await api('PATCH', 'savings_goals', `id=eq.${destId}`, { current_amount: round2(before + leftover) });
+        undo.push(async () => {
+          const [f] = await api('GET', 'savings_goals', `id=eq.${destId}&select=current_amount`);
+          if (f) await api('PATCH', 'savings_goals', `id=eq.${destId}`, { current_amount: round2(parseFloat(f.current_amount || 0) - leftover) });
+        });
+      } else if (dest === 'account') {
+        const snaps = await api('GET', 'investment_snapshots', `account_id=eq.${destId}&user_id=eq.${currentUserId}&select=id,date,balance&order=date.desc,created_at.desc,id.desc&limit=1`);
+        const latest = snaps[0];
+        const today = localToday();
+        const snapDate = latest && latest.date > today ? latest.date : today;
+        const base = latest ? parseFloat(latest.balance) || 0 : 0;
+        const [snap] = await api('POST', 'investment_snapshots', '', { account_id: destId, user_id: currentUserId, date: snapDate, balance: round2(base + leftover), contributions: 0 });
+        if (snap) undo.push(() => api('DELETE', 'investment_snapshots', `id=eq.${snap.id}`));
+        // Keep the note (snapshots have no note column).
+        await api('POST', 'budgets', '', { user_id: currentUserId, category: '__acct_note__', month: JSON.stringify({ a: destId, d: today, n: `From closed goal ${c.goal.name}`, s: snap ? snap.id : null, k: newKey() }), limit_amount: leftover }).catch(() => {});
+      } else if (dest === 'income') {
+        const [txn] = await api('POST', 'transactions', '', { user_id: currentUserId, type: 'income', amount: leftover, category: 'Income', date: localToday(), description: JSON.stringify({ d: `${c.goal.name} leftover`, pm: 'Debit' }) });
+        if (txn) undo.push(() => api('DELETE', 'transactions', `id=eq.${txn.id}`));
+      }
+    }
+    if (leftover > 0) {
+      // The leftover left the goal (moved, or left out of Helm), so the archived goal holds no cash.
+      await api('PATCH', 'savings_goals', `id=eq.${c.id}`, { current_amount: 0 });
+      undo.push(() => api('PATCH', 'savings_goals', `id=eq.${c.id}`, { current_amount: leftover }));
+    }
+    await api('POST', 'budgets', '', { user_id: currentUserId, category: '__goal_close__', month: JSON.stringify({ g: c.id, d: localToday(), s: leftover, u: round2(c.gp.fulfilled), t: round2(c.gp.target), to: leftover > 0 ? dest : 'none', n: destName, k: newKey() }), limit_amount: leftover }).catch(() => {});
+
+    // Rollover pointing at this goal → warn and switch to "ask".
+    let roMsg = '';
+    try {
+      const s = await loadSettings(true);
+      const ro = s.rollover;
+      if ((ro.mode === 'goal' && ro.goal_id === c.id) || (ro.mode === 'split' && ro.splits[c.id] > 0)) {
+        await saveSettings({ ...s, rollover: { ...ro, mode: 'ask' } });
+        roMsg = ' Month-end rollover now asks you each month.';
+      }
+    } catch (_) {}
+    _closeGoal = null;
+    closeModal();
+    await loadClosedGoals();
+    invalidateFinanceTabs();
+    delete _tabLastLoad['portfolio'];
+    const moved = leftover <= 0 ? '' : dest === 'none' ? ` · ${fmt(leftover)} left out of Helm` : ` · ${fmt(leftover)} moved to ${dest === 'income' ? 'this cycle as income' : destName}`;
+    showToast(`${c.goal.name} closed${moved}.${roMsg}`, 'success', { ms: 5000 });
+    loadSavings(true);
+  } catch (e) {
+    for (const u of undo.reverse()) { try { await u(); } catch (_) {} }
+    if (claim) await api('DELETE', 'budgets', `id=eq.${claim.id}`).catch(() => {});
+    c.busy = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Close goal'; }
+    showToast(e.message, 'error');
+  } finally {
+    _goalClosing.delete(c.id);
+  }
 }
