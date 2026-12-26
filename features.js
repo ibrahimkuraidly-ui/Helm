@@ -1682,3 +1682,335 @@ async function submitCloseGoal() {
     _goalClosing.delete(c.id);
   }
 }
+
+// ─── Detailed insights (Dashboard → "AI Insights" → Generate) ────────────────
+// Rule-based, calculated on this device from data Helm already stores. The AI
+// version (Claude, Feb 2026) was replaced by calculated insights on Feb 26, 2026,
+// so there is no AI provider or key involved.
+
+const NS_LIMITS = { fun: 200, food: 250, shopping: 250 };
+const NS_GROUPS = [
+  { id: 'fun', label: 'Fun' },
+  { id: 'food', label: 'Food, coffee & delivery' },
+  { id: 'shopping', label: 'Shopping' },
+  { id: 'health', label: 'Health & pharmacy' },
+  { id: 'gas', label: 'Gas & rides' },
+  { id: 'transfers', label: 'Transfers & goals' },
+  { id: 'other', label: 'Other' },
+];
+
+// Group a Normal Spending row by its description. OnlyFans-type charges are logged as "Fun".
+function nsGroupOf(t) {
+  const d = String(txnDesc(t) || '').toLowerCase();
+  if (/\bfun\b|onlyfans/.test(d)) return 'fun';
+  if (/ goal$|transfer|zelle|cash app|venmo|western|^mom$|to sara|lebanon/.test(d)) return 'transfers';
+  if (/cvs|walgreens|pharmac|medic|doctor|dental|clinic|urgent care|keeps|health/.test(d)) return 'health';
+  if (/\bgas\b|shell|exxon|bp\b|chevron|uber|lyft|parking|carwash|car wash|sunoco|marathon|circle k|qt\b/.test(d)) return 'gas';
+  // Sal, Chick-fil-A (and spellings like Chic-fil-a) and I Market are food too.
+  if (/food|coffee|delivery|takeout|take out|dine|lunch|dinner|breakfast|restaurant|insomnia|krispy|donut|bakery|chipotle|five guys|salty|croissant|baking|bowl|sandwich|pizza|doordash|uber eats|grubhub|starbucks|mcdonald|wendy|taco|cafe|fish|capriottis|smoothie|bagel|wing|\bsal\b|chi(?:ck|c)?-?fil-?a|\bi market\b/.test(d)) return 'food';
+  if (/amazon|shopping|target|best buy|sephora|walmart|snowboard|clothes|shoe|nike|mall|store/.test(d)) return 'shopping';
+  return 'other';
+}
+
+function insightMerchant(t) {
+  let d = String(txnDesc(t) || t.category).trim();
+  if (/\bfun\b|onlyfans/i.test(d)) return 'Fun';
+  d = d.replace(/\s+\d{1,2}[-/]\d{1,2}([-/]\d{2,4})?$/, '').trim();
+  return d ? d.charAt(0).toUpperCase() + d.slice(1) : t.category;
+}
+
+function cycleLabelShort(ym) { return parseYmd(ym + '-01').toLocaleDateString('en-US', { month: 'short' }); }
+function money(n) { return (n < 0 ? '−' : '') + privVal(fmt(Math.abs(n))); }
+function moneyS(n) { return (n < 0 ? '−' : '') + privVal(fmtS(Math.abs(n))); }
+
+async function loadInsightsData(month) {
+  const cycles = [prevMonth(prevMonth(prevMonth(month))), prevMonth(prevMonth(month)), prevMonth(month), month];
+  const from = cycleBounds(cycles[0]).start, to = cycleBounds(month).end;
+  const [txns, income, budgets, incomeGoals, goals, fmap, accounts, snaps] = await Promise.all([
+    apiAll('transactions', `user_id=eq.${currentUserId}&date=gte.${from}&date=lte.${to}&type=eq.expense&category=neq.__card_payment__&select=id,date,amount,category,description&order=id`),
+    apiAll('transactions', `user_id=eq.${currentUserId}&date=gte.${from}&date=lte.${to}&type=eq.income&select=id,date,amount,category,description&order=id`),
+    api('GET', 'budgets', `user_id=eq.${currentUserId}&month=in.(${cycles.join(',')})&category=neq.__income_goal__&select=month,category,limit_amount`),
+    api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__income_goal__&select=month,limit_amount&order=created_at.desc`),
+    api('GET', 'savings_goals', `user_id=eq.${currentUserId}&select=*&order=created_at`),
+    getGoalFulfillmentMap(),
+    api('GET', 'investment_accounts', `user_id=eq.${currentUserId}&select=id,name,institution,account_type`).catch(() => []),
+    apiAll('investment_snapshots', `user_id=eq.${currentUserId}&select=account_id,date,balance,created_at&order=date.asc,created_at.asc,id.asc`).catch(() => []),
+    loadSettings().catch(() => null),
+    loadBills().catch(() => []),
+    loadCashForecast().catch(() => null),
+    loadClosedGoals().catch(() => null),
+  ]);
+  attachFulfillments(goals, fmap);
+  return { month, cycles, txns, income, budgets, incomeGoals, goals: openGoalsOnly(goals), accounts, snaps };
+}
+
+function cycleStats(data, ym) {
+  const { start, end } = cycleBounds(ym);
+  const txns = data.txns.filter(t => t.date >= start && t.date <= end);
+  const income = data.income.filter(t => t.date >= start && t.date <= end);
+  const byCat = {};
+  txns.forEach(t => { byCat[t.category] = round2((byCat[t.category] || 0) + parseFloat(t.amount)); });
+  const budgetMap = {};
+  data.budgets.filter(b => b.month === ym).forEach(b => { budgetMap[b.category] = parseFloat(b.limit_amount); });
+  applyCycleBudgetLimits(budgetMap, ym);
+  applyEffectivePhoneBillBudget(budgetMap, ym, byCat['Phone Bill'] || 0);
+  const ig = data.incomeGoals.find(g => {
+    if (!g.month.includes('_')) return false;
+    const [s, e] = g.month.split('_');
+    return s <= end && e >= start;
+  });
+  const baseIncome = ig ? parseFloat(ig.limit_amount) : null;
+  const extraIncome = round2(income.reduce((s, t) => s + parseFloat(t.amount), 0));
+  const totalIncome = baseIncome != null ? round2(baseIncome + extraIncome) : null;
+  const totalBudgeted = BUDGET_ITEMS.reduce((s, c) => s + (budgetMap[c] || 0), 0);
+  const nsBudget = totalIncome != null ? round2(totalIncome - totalBudgeted) : null;
+  const spent = round2(txns.reduce((s, t) => s + parseFloat(t.amount), 0));
+  const ns = txns.filter(t => t.category === 'Normal Spending');
+  const groups = {};
+  NS_GROUPS.forEach(g => { groups[g.id] = { total: 0, count: 0, merchants: {} }; });
+  ns.forEach(t => {
+    const g = groups[nsGroupOf(t)];
+    const a = parseFloat(t.amount);
+    g.total = round2(g.total + a); g.count++;
+    const m = insightMerchant(t);
+    g.merchants[m] = round2((g.merchants[m] || 0) + a);
+  });
+  const perDiem = income.filter(t => /per\s*diem/i.test(String(txnDesc(t) || '')));
+  const otherIncome = income.filter(t => !perDiem.includes(t));
+  return { ym, start, end, txns, income, byCat, budgetMap, baseIncome, extraIncome, totalIncome, nsBudget, spent, groups,
+    perDiemTotal: round2(perDiem.reduce((s, t) => s + parseFloat(t.amount), 0)), perDiemCount: perDiem.length,
+    otherIncome: otherIncome.map(t => ({ name: txnDesc(t) || 'Income', amount: parseFloat(t.amount), date: t.date })) };
+}
+
+function cycleTiming(c) {
+  const today = localToday();
+  const total = Math.round((parseYmd(c.end) - parseYmd(c.start)) / 86400000) + 1;
+  if (today < c.start) return { total, elapsed: 0, left: total, state: 'future' };
+  if (today > c.end) return { total, elapsed: total, left: 0, state: 'past' };
+  const elapsed = Math.round((parseYmd(today) - parseYmd(c.start)) / 86400000) + 1;
+  return { total, elapsed, left: total - elapsed + 1, state: 'active' };
+}
+
+function insightSection(title, body, open = false) {
+  return `<details class="ins-sec"${open ? ' open' : ''}><summary>${escHtml(title)}</summary><div class="ins-body">${body}</div></details>`;
+}
+function li(text, tone) { return `<div class="ins-line"${tone ? ` style="color:var(--${tone})"` : ''}>${text}</div>`; }
+function row(label, value, tone) {
+  return `<div class="ins-row"><span>${label}</span><span${tone ? ` style="color:var(--${tone});font-weight:700"` : ''}>${value}</span></div>`;
+}
+
+function buildInsightsHtml(data) {
+  const cur = cycleStats(data, data.month);
+  const prev = cycleStats(data, data.cycles[2]);
+  const older = [cycleStats(data, data.cycles[0]), cycleStats(data, data.cycles[1]), prev];
+  const tm = cycleTiming(cur);
+  const paceShare = tm.state === 'active' ? tm.elapsed / tm.total : tm.state === 'past' ? 1 : 0;
+  const recs = [];
+  let html = `<div class="ins-head">${escHtml(monthLabel(data.month))} cycle · ${fmtDate(cur.start)} – ${fmtDate(cur.end)}${tm.state === 'active' ? ` · day ${tm.elapsed} of ${tm.total}, ${tm.left} left` : tm.state === 'past' ? ' · cycle ended' : ' · not started'}</div>`;
+
+  // 1. Overview
+  let b = '';
+  if (cur.totalIncome != null) {
+    const left = round2(cur.totalIncome - cur.spent);
+    b += row('Income (base + extra)', money(cur.totalIncome));
+    b += row('Spent', `${money(cur.spent)} (${Math.round(cur.spent / cur.totalIncome * 100)}%)`);
+    b += row('Left of income', money(left), left < 0 ? 'red' : 'green');
+    if (tm.state === 'active' && tm.elapsed > 0) {
+      const projected = round2(cur.spent / tm.elapsed * tm.total);
+      b += row('Pace projects spending', money(projected), projected > cur.totalIncome ? 'red' : null);
+    }
+  } else b += li('No income set for this cycle.');
+  if (cur.nsBudget != null) {
+    const nsSpent = cur.byCat['Normal Spending'] || 0;
+    const nsLeft = round2(cur.nsBudget - nsSpent);
+    b += row('Normal Spending budget', money(cur.nsBudget));
+    b += row('Normal Spending spent', `${money(nsSpent)} (${cur.nsBudget > 0 ? Math.round(nsSpent / cur.nsBudget * 100) : 0}%)`);
+    b += row('Normal Spending left', money(nsLeft), nsLeft < 0 ? 'red' : 'green');
+    if (tm.state === 'active' && tm.left > 0) {
+      const perDay = nsLeft / tm.left;
+      b += row(`Safe per day (${tm.left} days)`, money(Math.max(0, perDay)), perDay < 0 ? 'red' : 'green');
+      if (nsLeft < 0) recs.push(`Normal Spending is ${fmt(Math.abs(nsLeft))} over its ${fmt(cur.nsBudget)} budget with ${tm.left} days left — pause non-essential spending for the rest of the cycle.`);
+      else if (paceShare > 0 && nsSpent > cur.nsBudget * paceShare * 1.1) recs.push(`Normal Spending is ahead of pace: ${fmt(nsSpent)} spent vs about ${fmt(cur.nsBudget * paceShare)} expected by now. Keep it under ${fmt(perDay)}/day.`);
+    }
+  }
+  const grocLeft = round2((cur.budgetMap['Groceries'] || 0) - (cur.byCat['Groceries'] || 0));
+  if (cur.budgetMap['Groceries']) b += row('Groceries left', money(grocLeft), grocLeft < 0 ? 'red' : null);
+  html += insightSection('Cycle overview', b, true);
+
+  // 2. Budget by category
+  b = '';
+  const cats = [...BUDGET_ITEMS, 'Normal Spending', ...Object.keys(cur.byCat).filter(c => !BUDGET_ITEMS.includes(c) && c !== 'Normal Spending')];
+  cats.forEach(cat => {
+    const budget = cat === 'Normal Spending' ? cur.nsBudget : cur.budgetMap[cat];
+    const spent = cur.byCat[cat] || 0;
+    if (!(budget > 0) && !(spent > 0)) return;
+    if (!(budget > 0)) { b += row(escHtml(cat), `${money(spent)} · no budget`, 'orange'); return; }
+    const pctUsed = Math.round(spent / budget * 100);
+    const diff = round2(budget - spent);
+    let note = diff >= 0 ? `${money(diff)} left` : `${money(-diff)} over`;
+    let tone = diff < 0 ? 'red' : pctUsed >= 90 ? 'orange' : null;
+    if (tm.state === 'active' && spent > 0 && paceShare > 0 && paceShare < 1 && ['Normal Spending', 'Groceries'].includes(cat)) {
+      const expected = budget * paceShare;
+      if (spent > expected * 1.15 && diff >= 0) { note += ' · ahead of pace'; tone = tone || 'orange'; }
+    }
+    b += `<div class="ins-cat"><div class="ins-row"><span>${escHtml(cat)}</span><span>${money(spent)} of ${money(budget)} · ${pctUsed}%</span></div>
+      <div class="progress-bar" style="height:5px"><div class="progress-fill ${diff < 0 ? 'over' : pctUsed >= 90 ? 'warn' : 'safe'}" style="width:${Math.min(100, pctUsed)}%"></div></div>
+      <div class="ins-note"${tone ? ` style="color:var(--${tone})"` : ''}>${note}</div></div>`;
+    if (diff < 0 && cat !== 'Normal Spending') recs.push(`${cat} is ${fmt(-diff)} over its ${fmt(budget)} budget.`);
+  });
+  html += insightSection('Budget by category', b || li('No budgets or spending yet.'));
+
+  // 3. Normal Spending breakdown
+  b = '';
+  NS_GROUPS.forEach(g => {
+    const x = cur.groups[g.id];
+    if (!x.count) return;
+    const limit = NS_LIMITS[g.id];
+    const prevTotal = prev.groups[g.id].total;
+    let head = `${money(x.total)} · ${x.count} charge${x.count !== 1 ? 's' : ''}`;
+    let tone = null;
+    if (limit) {
+      head += ` · ${Math.round(x.total / limit * 100)}% of ${fmtS(limit)} limit`;
+      tone = x.total > limit ? 'red' : x.total >= limit * 0.8 ? 'orange' : 'green';
+      if (x.total > limit) recs.push(tm.state === 'past'
+        ? `${g.label} was ${fmt(x.total - limit)} over your ${fmtS(limit)} limit (${fmt(x.total)}). Cut ${g.label.toLowerCase()} by ${fmt(x.total - limit)} next cycle to stay under.`
+        : `${g.label} is ${fmt(x.total - limit)} over your ${fmtS(limit)} limit (${fmt(x.total)}). Cut ${g.label.toLowerCase()} by ${fmt(x.total - limit)} to get back under.`);
+      else if (tm.state === 'active' && tm.left > 0 && limit - x.total < limit * 0.25) recs.push(`${g.label} has ${fmt(limit - x.total)} left under your ${fmtS(limit)} limit for ${tm.left} more days.`);
+    }
+    const top = Object.entries(x.merchants).sort((a, c) => c[1] - a[1]).slice(0, 3).map(([m, a]) => `${escHtml(m)} ${money(a)}`).join(', ');
+    b += `<div class="ins-cat"><div class="ins-row"><span><strong>${escHtml(g.label)}</strong></span><span${tone ? ` style="color:var(--${tone})"` : ''}>${head}</span></div>
+      ${top ? `<div class="ins-note">Top: ${top}</div>` : ''}
+      <div class="ins-note">Previous cycle: ${money(prevTotal)}${prevTotal > 0 ? ` (${x.total >= prevTotal ? '+' : '−'}${Math.abs(Math.round((x.total - prevTotal) / prevTotal * 100))}%)` : ''}</div></div>`;
+  });
+  html += insightSection('Normal Spending breakdown', b || li('No Normal Spending this cycle.'));
+
+  // 4. Comparison and unusual charges
+  b = '';
+  const avg = f => round2(older.reduce((s, c) => s + f(c), 0) / older.length);
+  const avgSpent = avg(c => c.spent), avgNs = avg(c => c.byCat['Normal Spending'] || 0);
+  const soFar = tm.state === 'active' ? ' so far' : '';
+  b += row(`Total spent${soFar}`, `${money(cur.spent)} · prev cycle ${money(prev.spent)} · 3-cycle avg ${money(avgSpent)}`);
+  b += row(`Normal Spending${soFar}`, `${money(cur.byCat['Normal Spending'] || 0)} · prev cycle ${money(prev.byCat['Normal Spending'] || 0)} · avg ${money(avgNs)}`);
+  if (tm.state === 'active' && tm.elapsed > 0) {
+    const projNs = round2((cur.byCat['Normal Spending'] || 0) / tm.elapsed * tm.total);
+    b += row('Normal Spending projected for full cycle', `${money(projNs)} · avg ${money(avgNs)}`, projNs > avgNs * 1.1 ? 'orange' : null);
+  }
+  const catChanges = [];
+  new Set([...Object.keys(cur.byCat), ...older.flatMap(c => Object.keys(c.byCat))]).forEach(cat => {
+    const a = avg(c => c.byCat[cat] || 0), now = cur.byCat[cat] || 0;
+    if (a >= 20 || now >= 20) catChanges.push({ cat, now, a, d: round2(now - a) });
+  });
+  catChanges.sort((x, y) => Math.abs(y.d) - Math.abs(x.d));
+  if (tm.state === 'active' && tm.elapsed < 7) b += `<div class="ins-note">Category-by-category comparison with earlier cycles appears after the first week of the cycle.</div>`;
+  else (tm.state === 'active' ? [] : catChanges).concat(tm.state === 'active' ? catChanges : []).slice(0, 5).forEach(x => b += li(`${escHtml(x.cat)}: ${money(x.now)} vs ${money(x.a)} average (${x.d >= 0 ? '+' : '−'}${privVal(fmt(Math.abs(x.d)))})`, tm.state !== 'active' && x.d > 0 && x.a > 0 && x.now > x.a * 1.25 ? 'orange' : null));
+  // Unusual: current-cycle charges well above the typical charge for that merchant/category
+  const hist = {};
+  older.forEach(c => c.txns.forEach(t => { const k = t.category + '|' + insightMerchant(t); (hist[k] = hist[k] || []).push(parseFloat(t.amount)); }));
+  const allAmts = older.flatMap(c => c.txns.map(t => parseFloat(t.amount))).sort((a, c) => a - c);
+  const median = arr => arr.length ? arr.slice().sort((a, c) => a - c)[Math.floor(arr.length / 2)] : 0;
+  const unusual = cur.txns.filter(t => t.category === 'Normal Spending' || t.category === 'Groceries').filter(t => {
+    const a = parseFloat(t.amount);
+    const h = hist[t.category + '|' + insightMerchant(t)];
+    if (h && h.length >= 2) return a >= Math.max(50, median(h) * 2);
+    return a >= Math.max(150, median(allAmts) * 4);
+  }).sort((a, c) => c.amount - a.amount).slice(0, 5);
+  if (unusual.length) {
+    b += `<div class="ins-sub">Unusual charges</div>`;
+    unusual.forEach(t => b += li(`${fmtDate(t.date)} · ${escHtml(insightMerchant(t))} · ${money(parseFloat(t.amount))} (${escHtml(t.category)})`));
+  }
+  html += insightSection('Compared with earlier cycles', b);
+
+  // 5. Income
+  b = '';
+  b += row('Base income (paychecks)', cur.baseIncome != null ? money(cur.baseIncome) : '—');
+  b += row('Per diems logged', `${money(cur.perDiemTotal)} · ${cur.perDiemCount}`);
+  cur.otherIncome.forEach(i => b += row(`${escHtml(i.name)} · ${fmtDate(i.date)}`, money(i.amount)));
+  b += row('Total income', cur.totalIncome != null ? money(cur.totalIncome) : '—');
+  b += `<div class="ins-note">Previous cycle: ${prev.perDiemCount} per diems (${money(prev.perDiemTotal)}), total ${prev.totalIncome != null ? money(prev.totalIncome) : '—'}.</div>`;
+  html += insightSection('Income', b);
+
+  // 6. Goals
+  b = '';
+  data.goals.forEach(g => {
+    const gp = goalProgress(g);
+    const p = gp.target > 0 ? Math.round(gp.progress / gp.target * 100) : 0;
+    let pace = '';
+    const trip = typeof goalTrip === 'function' ? goalTrip(g) : null;
+    const date = trip && trip.on ? trip.date : g.target_date;
+    if (date && gp.remaining > 0) {
+      const days = daysUntil(date);
+      if (days > 0) pace = ` · need ${money(gp.remaining / Math.max(1, days / 7))}/week to hit ${moneyS(gp.target)} by ${fmtDate(date)}`;
+      else pace = ` · target date ${fmtDate(date)} passed`;
+    } else if (gp.remaining <= 0) pace = ' · goal met';
+    b += `<div class="ins-cat"><div class="ins-row"><span><strong>${escHtml(g.name)}</strong></span><span>${money(gp.progress)} of ${money(gp.target)} · ${p}%</span></div>
+      <div class="ins-note">Saved ${money(gp.saved)} · Used so far ${money(gp.fulfilled)}${gp.remaining > 0 ? ` · ${money(gp.remaining)} to go` : ''}${pace}</div></div>`;
+  });
+  html += insightSection('Goals', b || li('No open goals.'));
+
+  // 7. Cards, bills, cash forecast
+  b = '';
+  const d = _dashData || {};
+  [['Capital One', d.coBalance], ['Secure', d.secBalance]].forEach(([card, bal]) => {
+    if (bal == null) return;
+    const lim = cardLimit(card);
+    b += row(`${card} balance`, bal < -0.004 ? `${privVal(fmt(-bal))} credit` : `${money(bal)}${lim ? ` · ${Math.round(bal / lim * 100)}% of ${fmtS(lim)} limit` : ''}`, bal > lim * 0.3 ? 'orange' : null);
+  });
+  const due = typeof billsDueSoon === 'function' ? billsDueSoon(14) : [];
+  if (due.length) {
+    b += `<div class="ins-sub">Bills due in the next 14 days</div>`;
+    due.forEach(o => b += row(`${escHtml(o.bill.name)} · ${dueLabel(o.ymd)}`, money(o.bill.amount)));
+  }
+  if (typeof _cashBal !== 'undefined' && typeof buildCashForecast === 'function') {
+    const today = localToday(), to = cashWindowEnd();
+    const items = cashForecastItems();
+    CASH_ACCOUNTS.forEach(a => {
+      const bal = _cashBal[a.id];
+      if (!bal) return;
+      const f = buildCashForecast(a.id, bal.amount, items, today, to, cashPaidCheck);
+      b += row(`${escHtml(a.short)} forecast to ${fmtDate(to)}`, `low ${money(f.low)} · safe to pull ${money(f.safe)}`, f.low < 0 ? 'red' : null);
+      if (f.low < 0) recs.push(`${a.short} is projected to go ${fmt(Math.abs(f.low))} short by ${fmtDate(f.lowDate)}.`);
+    });
+  }
+  html += insightSection('Cards, bills & cash forecast', b || li('No card, bill or forecast data.'));
+
+  // 8. Investments / emergency fund
+  b = '';
+  data.accounts.forEach(a => {
+    const ss = data.snaps.filter(s => s.account_id === a.id);
+    if (!ss.length) return;
+    const last = ss[ss.length - 1];
+    const isEf = a.id === '3f466f32-0e34-41f2-8a9d-1483175dfd7f' || /3\.2%/.test(a.name);
+    const prevSnap = ss.length > 1 ? ss[ss.length - 2] : null;
+    const ch = prevSnap ? round2(parseFloat(last.balance) - parseFloat(prevSnap.balance)) : null;
+    b += row(`${escHtml(a.name)}${isEf ? ' (emergency fund)' : ''}`, `${money(parseFloat(last.balance))}${ch ? ` · ${ch > 0 ? '+' : '−'}${privVal(fmt(Math.abs(ch)))} since ${fmtDate(prevSnap.date)}` : ''}`);
+  });
+  html += insightSection('Investments & emergency fund', b || li('No investment balances logged.'));
+
+  // 9. Recommendations
+  if (cur.nsBudget != null && tm.state === 'active' && tm.left > 0) {
+    const nsLeft = round2(cur.nsBudget - (cur.byCat['Normal Spending'] || 0));
+    if (nsLeft >= 0) recs.unshift(`You can spend up to ${fmt(nsLeft / tm.left)}/day of Normal Spending for the remaining ${tm.left} days and stay within budget.`);
+  }
+  b = recs.length ? recs.map(r => li('• ' + escHtml(r))).join('') : li('Nothing needs attention right now.');
+  html += insightSection('Recommendations', b, true);
+  return html;
+}
+
+let _insightsBusy = false;
+async function generateInsights() {
+  const el = document.getElementById('insights-content');
+  if (!el || _insightsBusy) return;
+  _insightsBusy = true;
+  const btn = document.getElementById('insights-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Working…'; }
+  el.innerHTML = '<div style="font-size:13px;color:var(--muted)">Crunching this cycle and the last three…</div>';
+  try {
+    const data = await loadInsightsData(_activeMonth);
+    el.innerHTML = buildInsightsHtml(data);
+  } catch (e) {
+    el.innerHTML = `<div style="font-size:13px;color:var(--red)">Couldn't build insights: ${escHtml(e.message)}</div>`;
+  } finally {
+    _insightsBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = 'Generate'; }
+  }
+}

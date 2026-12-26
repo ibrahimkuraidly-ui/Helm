@@ -593,3 +593,16 @@ header { box-shadow: inset 0 -2px 0 #ff4d15; border-bottom-color: #3a3d44; }
 
 /* Investments has no sub-tab bar (Portfolio only) */
 body.no-tabbar #content { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+
+/* Detailed insights */
+.ins-head { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.ins-sec { border-top: 1px solid var(--border); }
+.ins-sec > summary { cursor: pointer; padding: 9px 0; font-size: 13px; font-weight: 700; color: var(--accent); list-style-position: inside; }
+.ins-body { padding: 0 0 8px; }
+.ins-line { font-size: 13px; color: var(--text); line-height: 1.45; margin-bottom: 5px; }
+.ins-row { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; color: var(--text); padding: 3px 0; }
+.ins-row span:last-child { text-align: right; flex-shrink: 0; }
+.ins-cat { padding: 4px 0 6px; border-bottom: 1px solid var(--border); }
+.ins-cat:last-child { border-bottom: none; }
+.ins-note { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.ins-sub { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; margin: 8px 0 3px; }
