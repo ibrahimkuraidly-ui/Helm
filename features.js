@@ -1706,7 +1706,8 @@ function nsGroupOf(t) {
   if (/ goal$|transfer|zelle|cash app|venmo|western|^mom$|to sara|lebanon/.test(d)) return 'transfers';
   if (/cvs|walgreens|pharmac|medic|doctor|dental|clinic|urgent care|keeps|health/.test(d)) return 'health';
   if (/\bgas\b|shell|exxon|bp\b|chevron|uber|lyft|parking|carwash|car wash|sunoco|marathon|circle k|qt\b/.test(d)) return 'gas';
-  if (/food|coffee|delivery|takeout|take out|dine|lunch|dinner|breakfast|restaurant|insomnia|krispy|donut|bakery|chipotle|five guys|salty|croissant|baking|bowl|sandwich|pizza|doordash|uber eats|grubhub|starbucks|mcdonald|wendy|taco|cafe|fish|capriottis|smoothie|bagel|wing/.test(d)) return 'food';
+  // Sal, Chick-fil-A (and spellings like Chic-fil-a) and I Market are food too.
+  if (/food|coffee|delivery|takeout|take out|dine|lunch|dinner|breakfast|restaurant|insomnia|krispy|donut|bakery|chipotle|five guys|salty|croissant|baking|bowl|sandwich|pizza|doordash|uber eats|grubhub|starbucks|mcdonald|wendy|taco|cafe|fish|capriottis|smoothie|bagel|wing|\bsal\b|chi(?:ck|c)?-?fil-?a|\bi market\b/.test(d)) return 'food';
   if (/amazon|shopping|target|best buy|sephora|walmart|snowboard|clothes|shoe|nike|mall|store/.test(d)) return 'shopping';
   return 'other';
 }
