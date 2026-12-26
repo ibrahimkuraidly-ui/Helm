@@ -590,3 +590,6 @@ header { box-shadow: inset 0 -2px 0 #ff4d15; border-bottom-color: #3a3d44; }
 .closed-goals > summary { cursor: pointer; font-size: 14px; font-weight: 700; color: var(--muted); padding: 8px 0; }
 .closed-goal-card { opacity: 0.85; margin-top: 8px; }
 .closed-badge { font-size: 11px; color: var(--green); font-weight: 700; white-space: nowrap; }
+
+/* Investments has no sub-tab bar (Portfolio only) */
+body.no-tabbar #content { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
