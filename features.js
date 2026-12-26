@@ -98,7 +98,9 @@ function normalizeSettings(s) {
   });
   const wd = parseInt(s.workout_days);
   const wg = parseFloat(s.weight_goal);
+  const pd = parseFloat(s.per_diem_amount);
   return {
+    per_diem_amount: pd > 0 ? round2(pd) : 142,
     cards,
     rollover: { mode, goal_id: r.goal_id || null, splits },
     trips,
@@ -200,6 +202,10 @@ async function openSettings() {
           ${goals.length ? splitRows + '<div class="hint-text">Percentages must add up to 100% or less; anything left over stays unassigned.</div>' : '<div class="hint-text">Add a savings goal first.</div>'}
         </div>
 
+        <div class="settings-section-title">Per diem</div>
+        <div class="field"><label>One-tap per diem amount</label><input type="number" id="set-per-diem" min="0.01" step="0.01" inputmode="decimal" value="${s.per_diem_amount}"></div>
+        <div class="hint-text" style="margin-top:-6px">The Per Diem button on Spending logs this amount (default $142). Use Manual per diem for other amounts.</div>
+
         <div class="settings-section-title">Recurring bills</div>
         <button class="btn btn-secondary" style="width:100%" onclick="openBillsManager()">Manage bills</button>
 
@@ -287,6 +293,9 @@ function readSettingsForm() {
     if (total > 100.001) throw new Error(`Split adds up to ${total}% — keep it at 100% or less`);
     next.rollover.splits = splits;
   }
+  const pd = parseFloat(document.getElementById('set-per-diem')?.value);
+  if (!(pd > 0)) throw new Error('Enter a per diem amount above $0');
+  next.per_diem_amount = round2(pd);
   const wd = parseInt(document.getElementById('set-workout-days')?.value);
   if (!(wd >= 2 && wd <= 7)) throw new Error('Workout days must be between 2 and 7');
   next.workout_days = wd;
@@ -338,6 +347,7 @@ function parseBillRow(row) {
     day: day >= 1 && day <= 31 ? day : 1,
     cat: String(m.c || 'Other'),
     card: PAY_METHODS.includes(m.p) ? m.p : 'Debit',
+    acct: ['y12', 'cap1', 'none'].includes(m.a) ? m.a : null, // cash-forecast account; null = use the default guess
     amount: parseFloat(row.limit_amount) || 0,
     created: row.created_at ? new Date(row.created_at).toLocaleDateString('en-CA') : '2000-01-01',
     _k: m.k || '',
@@ -548,7 +558,8 @@ async function submitBill(id) {
   if (!(amount > 0)) { showToast('Enter an amount', 'error'); return; }
   if (!(day >= 1 && day <= 31)) { showToast('Due day must be 1–31', 'error'); return; }
   const existing = id ? _billsCache.find(x => x.id === id) : null;
-  const month = JSON.stringify({ n: name, d: day, c: cat, p: card, k: existing?._k || newKey() });
+  // Keep the cash-forecast account assignment (set from the forecast card) when a bill is edited.
+  const month = JSON.stringify({ n: name, d: day, c: cat, p: card, k: existing?._k || newKey(), ...(existing && existing.acct ? { a: existing.acct } : {}) });
   const btn = document.getElementById('bill-save');
   if (btn) btn.disabled = true;
   try {
@@ -620,7 +631,7 @@ function tripSectionHtml(g, gp) {
     list += `<div class="fulfill-item">
       <div class="fulfill-item-left">
         <div class="fulfill-item-title">${escHtml(c.label)}</div>
-        <div class="fulfill-item-sub">${paid ? '<span style="color:var(--green)">✓ Paid · counted as fulfilled</span>' : 'Planned'}</div>
+        <div class="fulfill-item-sub">${paid ? '<span style="color:var(--green)">✓ Paid · counted as used</span>' : 'Planned'}</div>
       </div>
       <span class="fulfill-item-amt" style="color:${paid ? 'var(--green)' : 'var(--text)'}">${privVal(fmt(c.amount))}</span>
       ${paid ? '' : `<button class="btn btn-sm btn-primary" style="padding:5px 8px" onclick="payTripCost('${c.id}')" aria-label="Mark ${escHtml(c.label)} paid">Paid</button>`}
@@ -1000,4 +1011,437 @@ function clearQuotesKeyFromSettings() {
   _quotesCache = { at: 0, map: {} };
   showToast('Key removed from this device', 'success');
   openSettings();
+}
+
+// ─── Account cash forecast ───────────────────────────────────────────────────
+// Storage (no schema change), rows in `budgets`:
+//   __cash_bal__   month = y12 | cap1                         limit_amount = balance he typed
+//   __cash_item__  month = JSON {n,d,a,k,o,h}                  limit_amount = amount
+//                  d = day of month (0 = no fixed day), a = y12|cap1|none, o = 1 hides a built-in item,
+//                  h = YYYY-MM-DD through which it is already paid / skipped
+//   bill account assignment lives in the bill's own JSON as "a".
+
+const CASH_ACCOUNTS = [
+  { id: 'y12', name: 'Y-12 Everyday Checking', short: 'Y-12' },
+  { id: 'cap1', name: 'Capital One 360 Checking', short: 'Capital One 360' },
+];
+const CASH_PAYCHECK = 1040.58; // base weekly take-home per account, paid Thursdays
+// Built-in expected bills that aren't recurring bills in Helm. Editable from the forecast card.
+const CASH_DEFAULT_ITEMS = [
+  { k: 'def-sara', n: "Sara's allowance", d: 5, amt: 1000, a: 'y12' },
+  { k: 'def-phone', n: 'Phone bill', d: 10, amt: 200, a: 'y12' },
+  { k: 'def-duke', n: 'Duke Energy', d: 14, amt: 86.14, a: 'y12' },
+  { k: 'def-vx', n: 'Venture X payment', d: 0, amt: 0, a: 'cap1' },
+];
+let _cashBal = {};
+let _cashItems = [];
+let _cashEnd = null; // picked end date, or null = next 14 days
+
+function defaultBillAccount(b) {
+  if (b.acct) return b.acct;
+  const s = `${b.name} ${b.cat}`.toLowerCase();
+  if (/rent|kingston|phone|sara|duke|electric/.test(s)) return 'y12';
+  if (/car payment|nissan|venture/.test(s)) return 'cap1';
+  return 'none';
+}
+
+function parseCashItemRow(row) {
+  const m = parseJSONSafe(row.month);
+  const d = parseInt(m.d);
+  return {
+    id: row.id, k: String(m.k || row.id), n: String(m.n || 'Item'),
+    d: d >= 1 && d <= 31 ? d : 0,
+    a: ['y12', 'cap1', 'none'].includes(m.a) ? m.a : 'none',
+    o: !!m.o, h: /^\d{4}-\d{2}-\d{2}$/.test(m.h || '') ? m.h : null,
+    amt: parseFloat(row.limit_amount) || 0, _m: m,
+  };
+}
+
+async function loadCashForecast() {
+  const [bals, items] = await Promise.all([
+    api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__cash_bal__&select=id,month,limit_amount,created_at&order=created_at`),
+    api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__cash_item__&select=*&order=created_at`),
+    _billsCache.length ? Promise.resolve() : loadBills().catch(() => []),
+  ]);
+  _cashBal = {};
+  bals.forEach(r => { _cashBal[r.month] = { id: r.id, amount: parseFloat(r.limit_amount) || 0, at: r.created_at }; });
+  _cashItems = items.map(parseCashItemRow);
+}
+
+// All forecast bills/items, merged: recurring bills + built-ins (unless overridden) + his own items.
+function cashForecastItems() {
+  const out = [];
+  _billsCache.forEach(b => out.push({ key: 'bill:' + b.id, kind: 'bill', billId: b.id, name: b.name, day: b.day, amount: b.amount, acct: defaultBillAccount(b), card: b.card }));
+  const billNames = _billsCache.map(b => `${b.name} ${b.cat}`.toLowerCase());
+  CASH_DEFAULT_ITEMS.forEach(def => {
+    const ov = _cashItems.find(i => i.k === def.k);
+    if (ov && ov.o) return;
+    // If he later adds the same bill as a recurring bill, don't count it twice.
+    const word = def.k === 'def-sara' ? /sara/ : def.k === 'def-phone' ? /phone/ : def.k === 'def-duke' ? /duke|electric/ : /venture/;
+    if (!ov && billNames.some(n => word.test(n))) return;
+    out.push({ key: def.k, kind: 'default', rowId: ov ? ov.id : null, name: ov ? ov.n : def.n, day: ov ? ov.d : def.d, amount: ov ? ov.amt : def.amt, acct: ov ? ov.a : def.a, h: ov ? ov.h : null });
+  });
+  _cashItems.filter(i => !i.k.startsWith('def-') && !i.o).forEach(i => out.push({ key: i.k, kind: 'custom', rowId: i.id, name: i.n, day: i.d, amount: i.amt, acct: i.a, h: i.h }));
+  return out;
+}
+
+function addDaysYmd(ymd, n) { const d = parseYmd(ymd); d.setDate(d.getDate() + n); return ymdOf(d); }
+
+// Occurrences of a monthly day-of-month item from `from` through `to` (inclusive).
+function monthlyDatesBetween(day, from, to) {
+  if (!(day >= 1)) return [];
+  const out = [];
+  const f = parseYmd(from);
+  for (let off = -1; off < 14; off++) {
+    const ymd = ymdOf(dueDateIn(f.getFullYear(), f.getMonth() + off, day));
+    if (ymd >= from && ymd <= to) out.push(ymd);
+    if (ymd > to) break;
+  }
+  return out;
+}
+
+function thursdaysBetween(from, to) {
+  const out = [];
+  let d = from;
+  while (d <= to) { if (parseYmd(d).getDay() === 4) out.push(d); d = addDaysYmd(d, 1); }
+  return out;
+}
+
+// Pure forecast for one account.
+// items: [{key, kind, name, day, amount, acct, h}], isPaid(item, ymd) → true if already paid
+function buildCashForecast(acctId, balance, items, from, to, isPaid) {
+  const events = [];
+  thursdaysBetween(from, to).forEach(ymd => events.push({ ymd, name: 'Paycheck', amount: CASH_PAYCHECK, type: 'in' }));
+  items.filter(i => i.acct === acctId && i.amount > 0 && i.day >= 1).forEach(i => {
+    monthlyDatesBetween(i.day, from, to).forEach(ymd => {
+      if (i.h && ymd <= i.h) return;
+      if (isPaid && isPaid(i, ymd)) return;
+      events.push({ ymd, name: i.name, amount: i.amount, type: 'out', key: i.key });
+    });
+  });
+  // Same day: bills before the paycheck, so the low point isn't hidden.
+  events.sort((a, b) => a.ymd.localeCompare(b.ymd) || (a.type === 'out' ? 0 : 1) - (b.type === 'out' ? 0 : 1));
+  let bal = round2(balance);
+  let low = bal, lowDate = from;
+  events.forEach(e => {
+    bal = round2(bal + (e.type === 'in' ? e.amount : -e.amount));
+    e.bal = bal;
+    if (bal < low) { low = bal; lowDate = e.ymd; }
+  });
+  return { events, end: bal, low, lowDate, safe: Math.max(0, low), start: round2(balance) };
+}
+
+function cashWindowEnd() {
+  const today = localToday();
+  if (_cashEnd && _cashEnd >= today) return _cashEnd;
+  return addDaysYmd(today, 14);
+}
+
+function cashPaidCheck(item, ymd) {
+  if (item.kind !== 'bill') return false;
+  return !!_billPaidCache[`${item.billId}|${ymOf(parseYmd(ymd))}`];
+}
+
+function cashForecastCardHtml() {
+  const today = localToday();
+  const to = cashWindowEnd();
+  const items = cashForecastItems();
+  const shortDate = ymd => parseYmd(ymd).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  let html = `<div class="card cash-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+      <div class="card-title" style="margin-bottom:0">Cash forecast</div>
+      <button class="btn btn-sm btn-secondary" onclick="openCashItems()">Bills &amp; accounts</button>
+    </div>
+    <div class="cash-window">
+      <span style="font-size:12px;color:var(--muted)">Today → </span>
+      <input type="date" id="cash-end" min="${today}" value="${to}" onchange="setCashWindow(this.value)" aria-label="Forecast through date">
+      ${_cashEnd ? `<button class="link-btn" onclick="setCashWindow('')">Next 14 days</button>` : '<span style="font-size:12px;color:var(--muted)">(14 days)</span>'}
+    </div>`;
+  CASH_ACCOUNTS.forEach(a => {
+    const b = _cashBal[a.id];
+    html += `<div class="cash-acct">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <div style="font-size:14px;font-weight:700">${escHtml(a.name)}</div>
+        <button class="btn btn-sm btn-secondary" onclick="openCashBalance('${a.id}')">${b ? 'Update balance' : 'Set balance'}</button>
+      </div>`;
+    if (!b) {
+      html += `<div style="font-size:12px;color:var(--muted);margin-top:4px">Enter this account's current balance to see the forecast.</div></div>`;
+      return;
+    }
+    const f = buildCashForecast(a.id, b.amount, items, today, to, cashPaidCheck);
+    html += `<div class="cash-stats">
+        <div><div class="stat-label">Balance</div><div class="cash-stat-val">${privVal(fmt(f.start))}</div></div>
+        <div><div class="stat-label">Lowest point</div><div class="cash-stat-val" style="color:${f.low < 0 ? 'var(--red)' : 'var(--text)'}">${f.low < 0 ? '−' : ''}${privVal(fmt(f.low))}</div><div class="cash-stat-sub">${shortDate(f.lowDate)}</div></div>
+        <div><div class="stat-label">Safe to pull</div><div class="cash-stat-val" style="color:var(--green)">${privVal(fmt(f.safe))}</div></div>
+      </div>
+      <div class="cash-stat-sub" style="margin-top:2px">Projected ${shortDate(to)}: ${f.end < 0 ? '−' : ''}${privVal(fmt(f.end))}</div>`;
+    if (f.events.length) {
+      html += `<div class="cash-events">`;
+      f.events.forEach(e => {
+        html += `<div class="cash-event">
+          <span class="cash-event-date">${shortDate(e.ymd)}</span>
+          <span class="cash-event-name">${escHtml(e.name)}</span>
+          <span class="cash-event-amt" style="color:${e.type === 'in' ? 'var(--green)' : 'var(--text)'}">${e.type === 'in' ? '+' : '−'}${privVal(fmt(e.amount))}</span>
+          <span class="cash-event-bal" style="color:${e.bal < 0 ? 'var(--red)' : 'var(--muted)'}">${e.bal < 0 ? '−' : ''}${privVal(fmt(e.bal))}</span>
+        </div>`;
+      });
+      html += `</div>`;
+    } else {
+      html += `<div style="font-size:12px;color:var(--muted);margin-top:6px">No paychecks or bills in this window.</div>`;
+    }
+    const unscheduled = items.filter(i => i.acct === a.id && !(i.day >= 1));
+    if (unscheduled.length) html += `<div class="cash-stat-sub" style="margin-top:4px">Not scheduled (set a day and amount under Bills &amp; accounts): ${unscheduled.map(i => escHtml(i.name)).join(', ')}</div>`;
+    html += `</div>`;
+  });
+  const loose = items.filter(i => i.acct === 'none');
+  if (loose.length) html += `<div class="cash-stat-sub" style="margin-top:8px">Not counted (no account): ${loose.map(i => escHtml(i.name)).join(', ')}</div>`;
+  html += `<div class="cash-stat-sub" style="margin-top:6px">Assumes a ${fmt(CASH_PAYCHECK)} paycheck per account each Thursday. "Safe to pull" is the lowest projected balance in the window. Update the balance after money moves.</div></div>`;
+  return html;
+}
+
+function setCashWindow(v) {
+  _cashEnd = /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : null;
+  if (document.querySelector('.tab.active')?.dataset.tab === 'dashboard') loadDashboard(true);
+}
+
+function openCashBalance(acctId) {
+  const a = CASH_ACCOUNTS.find(x => x.id === acctId);
+  const b = _cashBal[acctId];
+  document.getElementById('modal-root').innerHTML = `
+    <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+      <div class="modal">
+        <div class="modal-title">${escHtml(a.name)} balance</div>
+        <div class="hint-text" style="margin-top:-8px">Type the balance your bank app shows right now.</div>
+        <div class="field"><label>Current balance</label><input type="number" id="cash-bal" step="0.01" inputmode="decimal" placeholder="0.00" value="${b ? b.amount : ''}"></div>
+        <div class="modal-actions">
+          <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button class="btn btn-primary" id="cash-bal-save" onclick="submitCashBalance('${acctId}')">Save</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function submitCashBalance(acctId) {
+  const raw = document.getElementById('cash-bal').value;
+  const v = parseFloat(raw);
+  if (raw === '' || isNaN(v)) { showToast('Enter the balance', 'error'); return; }
+  const btn = document.getElementById('cash-bal-save'); if (btn) btn.disabled = true;
+  try {
+    const existing = _cashBal[acctId];
+    if (existing) await api('PATCH', 'budgets', `id=eq.${existing.id}`, { limit_amount: round2(v) });
+    else await api('POST', 'budgets', '', { user_id: currentUserId, category: '__cash_bal__', month: acctId, limit_amount: round2(v) });
+    closeModal(); showToast('Balance saved', 'success');
+    loadDashboard(true);
+  } catch (e) { if (btn) btn.disabled = false; showToast(e.message, 'error'); }
+}
+
+async function openCashItems() {
+  document.getElementById('modal-root').innerHTML = `<div class="modal-overlay" onclick="if(event.target===this)closeModal()"><div class="modal" id="cash-items"><div class="loading-spinner"><div class="spinner"></div></div></div></div>`;
+  try { await loadBills(); await loadCashForecast(); } catch (e) { showToast(e.message, 'error'); closeModal(); return; }
+  const items = cashForecastItems();
+  const today = localToday();
+  const acctSel = (key, cur) => `<select class="cash-acct-sel" onchange="setCashItemAccount('${key}', this.value)" aria-label="Account">
+      <option value="y12"${cur === 'y12' ? ' selected' : ''}>Y-12</option>
+      <option value="cap1"${cur === 'cap1' ? ' selected' : ''}>Capital One 360</option>
+      <option value="none"${cur === 'none' ? ' selected' : ''}>Don't count</option></select>`;
+  let rows = '';
+  items.forEach(i => {
+    const when = i.day >= 1 ? ordinal(i.day) : 'no day set';
+    const paidThrough = i.h && i.h >= addDaysYmd(today, -31) ? ` · skipped through ${parseYmd(i.h).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : '';
+    rows += `<div class="cash-item-row">
+      <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+        <div style="min-width:0;flex:1">
+          <div class="fulfill-item-title">${escHtml(i.name)}</div>
+          <div class="fulfill-item-sub">${when} · ${privVal(fmt(i.amount))}${i.kind === 'bill' ? ' · recurring bill' : ''}${paidThrough}</div>
+        </div>
+        ${i.kind !== 'bill' ? `<button class="btn btn-sm btn-secondary" style="padding:5px 8px" onclick="openCashItemModal('${i.key}')" aria-label="Edit ${escHtml(i.name)}">✎</button>` : ''}
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
+        ${acctSel(i.key, i.acct)}
+        ${i.kind !== 'bill' && i.day >= 1 ? `<button class="link-btn" onclick="markCashItemPaid('${i.key}')">Paid this time</button>` : ''}
+        ${i.kind !== 'bill' && i.h ? `<button class="link-btn" onclick="clearCashItemPaid('${i.key}')">Undo skip</button>` : ''}
+      </div>
+    </div>`;
+  });
+  const m = document.getElementById('cash-items');
+  if (!m) return;
+  m.innerHTML = `
+    <div class="modal-title">Forecast bills &amp; accounts</div>
+    <div class="hint-text" style="margin-top:-8px">Pick which checking account pays each bill. Recurring bills from Helm are included; edit their amount or day in Settings → Manage bills. Bills paid by card are left out unless you pick an account.</div>
+    ${rows}
+    <button class="btn btn-primary" style="width:100%;margin-top:14px" onclick="openCashItemModal()">+ Add forecast bill</button>
+    <div class="modal-actions"><button class="btn btn-secondary" onclick="closeModal();loadDashboard(true)">Done</button></div>`;
+}
+
+async function setCashItemAccount(key, acct) {
+  if (!['y12', 'cap1', 'none'].includes(acct)) return;
+  try {
+    if (key.startsWith('bill:')) {
+      const id = key.slice(5);
+      const [row] = await api('GET', 'budgets', `id=eq.${id}&select=month`);
+      const m = parseJSONSafe(row ? row.month : '{}');
+      m.a = acct;
+      await api('PATCH', 'budgets', `id=eq.${id}`, { month: JSON.stringify(m) });
+      const b = _billsCache.find(x => x.id === id); if (b) b.acct = acct;
+    } else {
+      const it = cashForecastItems().find(x => x.key === key);
+      if (!it) return;
+      await saveCashItemRow(it, { a: acct });
+      await loadCashForecast();
+    }
+    showToast('Account saved', 'success');
+  } catch (e) { showToast(e.message, 'error'); }
+}
+
+async function saveCashItemRow(it, patch) {
+  const cur = it.rowId ? _cashItems.find(i => i.id === it.rowId) : null;
+  const m = { n: it.name, d: it.day, a: it.acct, k: it.key, o: 0, ...(it.h ? { h: it.h } : {}), ...(cur ? cur._m : {}), ...patch };
+  const amount = patch && patch.amt != null ? patch.amt : it.amount;
+  delete m.amt;
+  if (m.h === null) delete m.h;
+  if (it.rowId) await api('PATCH', 'budgets', `id=eq.${it.rowId}`, { month: JSON.stringify(m), limit_amount: round2(amount) });
+  else await api('POST', 'budgets', '', { user_id: currentUserId, category: '__cash_item__', month: JSON.stringify(m), limit_amount: round2(amount) });
+}
+
+function openCashItemModal(key) {
+  const it = key ? cashForecastItems().find(x => x.key === key) : null;
+  document.getElementById('modal-root').innerHTML = `
+    <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+      <div class="modal">
+        <div class="modal-title">${it ? 'Edit forecast bill' : 'Add forecast bill'}</div>
+        <div class="field"><label>Name</label><input type="text" id="ci-name" maxlength="40" value="${it ? escHtml(it.name) : ''}" placeholder="e.g. Venture X payment"></div>
+        <div style="display:flex;gap:8px">
+          <div class="field" style="flex:1"><label>Amount</label><input type="number" id="ci-amount" min="0" step="0.01" inputmode="decimal" value="${it ? it.amount : ''}" placeholder="0.00"></div>
+          <div class="field" style="width:120px"><label>Day (1–31)</label><input type="number" id="ci-day" min="1" max="31" step="1" inputmode="numeric" value="${it && it.day ? it.day : ''}" placeholder="—"></div>
+        </div>
+        <div class="field"><label>Paid from</label><select id="ci-acct">
+          <option value="y12"${it && it.acct === 'y12' ? ' selected' : ''}>Y-12 Everyday Checking</option>
+          <option value="cap1"${(!it) || it.acct === 'cap1' ? ' selected' : ''}>Capital One 360 Checking</option>
+          <option value="none"${it && it.acct === 'none' ? ' selected' : ''}>Don't count</option></select></div>
+        <div class="hint-text" style="margin-top:-6px">Leave the day blank if it has no fixed date; it won't be counted until you set one.</div>
+        <div class="modal-actions">
+          ${it ? `<button class="btn btn-danger" onclick="deleteCashItem('${it.key}')">Remove</button>` : `<button class="btn btn-secondary" onclick="openCashItems()">Cancel</button>`}
+          <button class="btn btn-primary" id="ci-save" onclick="submitCashItem(${it ? `'${it.key}'` : ''})">Save</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function submitCashItem(key) {
+  const name = document.getElementById('ci-name').value.trim();
+  const amount = parseFloat(document.getElementById('ci-amount').value || 0);
+  const dayRaw = document.getElementById('ci-day').value;
+  const day = dayRaw === '' ? 0 : parseInt(dayRaw);
+  const acct = document.getElementById('ci-acct').value;
+  if (!name) { showToast('Enter a name', 'error'); return; }
+  if (!(amount >= 0)) { showToast('Enter an amount', 'error'); return; }
+  if (!(day === 0 || (day >= 1 && day <= 31))) { showToast('Day must be 1–31', 'error'); return; }
+  const btn = document.getElementById('ci-save'); if (btn) btn.disabled = true;
+  try {
+    if (key) {
+      const it = cashForecastItems().find(x => x.key === key);
+      await saveCashItemRow(it, { n: name, d: day, a: acct, amt: round2(amount) });
+    } else {
+      const m = { n: name, d: day, a: acct, k: 'c-' + newKey(), o: 0 };
+      await api('POST', 'budgets', '', { user_id: currentUserId, category: '__cash_item__', month: JSON.stringify(m), limit_amount: round2(amount) });
+    }
+    showToast('Saved', 'success');
+    openCashItems();
+  } catch (e) { if (btn) btn.disabled = false; showToast(e.message, 'error'); }
+}
+
+async function deleteCashItem(key) {
+  const it = cashForecastItems().find(x => x.key === key);
+  if (!it) return;
+  if (!await showConfirm(`Remove ${escHtml(it.name)} from the forecast?`)) { openCashItems(); return; }
+  try {
+    if (it.kind === 'default') await saveCashItemRow(it, { o: 1 });
+    else if (it.rowId) await api('DELETE', 'budgets', `id=eq.${it.rowId}`);
+    showToast('Removed', 'success');
+    openCashItems();
+  } catch (e) { showToast(e.message, 'error'); }
+}
+
+// Mark the next occurrence of a forecast item as already paid (e.g. the balance typed already reflects it).
+async function markCashItemPaid(key) {
+  const it = cashForecastItems().find(x => x.key === key);
+  if (!it || !(it.day >= 1)) return;
+  const today = localToday();
+  const next = monthlyDatesBetween(it.day, addDaysYmd(today, -31), addDaysYmd(today, 62))
+    .find(d => !(it.h && d <= it.h) && d >= addDaysYmd(today, -10));
+  if (!next) { showToast('Nothing upcoming to mark', 'info'); return; }
+  try {
+    await saveCashItemRow(it, { h: next });
+    showToast(`${it.name} skipped through ${fmtDate(next)}`, 'success');
+    openCashItems();
+  } catch (e) { showToast(e.message, 'error'); }
+}
+
+async function clearCashItemPaid(key) {
+  const it = cashForecastItems().find(x => x.key === key);
+  if (!it) return;
+  try { await saveCashItemRow(it, { h: null }); openCashItems(); } catch (e) { showToast(e.message, 'error'); }
+}
+
+// ─── Emergency fund withdrawal (Investments tab) ─────────────────────────────
+// Writes a new snapshot lowering the account balance. The note is kept in a
+// __ef_wd__ budgets row: month = JSON {a,d,n,s,k}, limit_amount = amount. No budget expense.
+
+let _efWithdrawals = [];
+async function loadEfWithdrawals() {
+  try {
+    const rows = await api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__ef_wd__&select=*&order=created_at.desc`);
+    _efWithdrawals = rows.map(r => { const m = parseJSONSafe(r.month); return { id: r.id, acct: m.a, date: m.d, note: m.n || '', snap: m.s || null, amount: parseFloat(r.limit_amount) || 0 }; });
+  } catch (_) { _efWithdrawals = []; }
+  return _efWithdrawals;
+}
+
+function efWithdrawalsHtml(acctId) {
+  const mine = _efWithdrawals.filter(w => w.acct === acctId).slice(0, 3);
+  if (!mine.length) return '';
+  return `<div class="ef-list"><div class="fulfill-list-title">Withdrawals</div>${mine.map(w => `<div class="ef-row"><span>${w.date ? fmtDate(w.date) : ''} · ${escHtml(w.note || 'Withdrawal')}</span><span style="color:var(--red);font-weight:700;flex-shrink:0">−${privVal(fmt(w.amount))}</span></div>`).join('')}</div>`;
+}
+
+function openEfWithdraw(acctId) {
+  const a = (_accountsCache || []).find(x => x.id === acctId) || {};
+  document.getElementById('modal-root').innerHTML = `
+    <div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+      <div class="modal">
+        <div class="modal-title">Withdraw — ${escHtml(a.name || 'Account')}</div>
+        <div class="hint-text" style="margin-top:-8px">Lowers this account's balance. It is not logged as spending, so it doesn't count against your monthly budget.</div>
+        <div class="field"><label>Amount</label><input type="number" id="ef-amount" step="0.01" min="0" inputmode="decimal" placeholder="0.00"></div>
+        <div class="field"><label>Date</label><input type="date" id="ef-date" value="${localToday()}"></div>
+        <div class="field"><label>Note (optional)</label><input type="text" id="ef-note" maxlength="80" placeholder="e.g. Medical emergency"></div>
+        <div class="modal-actions">
+          <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+          <button class="btn btn-primary" id="ef-save" onclick="submitEfWithdraw('${acctId}')">Withdraw</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function submitEfWithdraw(acctId) {
+  const amount = round2(parseFloat(document.getElementById('ef-amount').value));
+  const date = document.getElementById('ef-date').value;
+  const note = document.getElementById('ef-note').value.trim();
+  if (!(amount > 0)) { showToast('Enter an amount', 'error'); return; }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { showToast('Pick a date', 'error'); return; }
+  const btn = document.getElementById('ef-save'); if (btn) btn.disabled = true;
+  try {
+    const snaps = await api('GET', 'investment_snapshots', `account_id=eq.${acctId}&user_id=eq.${currentUserId}&select=id,date,balance&order=date.desc,created_at.desc,id.desc&limit=1`);
+    if (!snaps.length) { showToast('Log a balance for this account first', 'error'); if (btn) btn.disabled = false; return; }
+    const latest = snaps[0];
+    const base = parseFloat(latest.balance) || 0;
+    if (amount > base + 0.001) { showToast(`Only ${fmt(base)} in this account`, 'error'); if (btn) btn.disabled = false; return; }
+    // Date the new snapshot no earlier than the latest one, so it becomes the displayed balance.
+    const snapDate = date > latest.date ? date : latest.date;
+    const [snap] = await api('POST', 'investment_snapshots', '', { account_id: acctId, user_id: currentUserId, date: snapDate, balance: round2(base - amount), contributions: 0 });
+    try {
+      await api('POST', 'budgets', '', { user_id: currentUserId, category: '__ef_wd__', month: JSON.stringify({ a: acctId, d: date, n: note, s: snap ? snap.id : null, k: newKey() }), limit_amount: amount });
+    } catch (_) { /* balance already updated; the note is optional */ }
+    closeModal();
+    showToast(`Withdrew ${fmt(amount)} · balance ${fmt(base - amount)}`, 'success');
+    delete _tabLastLoad['portfolio'];
+    loadPortfolio(true);
+  } catch (e) { if (btn) btn.disabled = false; showToast(e.message, 'error'); }
 }
