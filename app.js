@@ -768,13 +768,13 @@ async function loadDashboard(silent = false) {
     applyCycleBudgetLimits(budgetMap, _activeMonth);
     applyEffectivePhoneBillBudget(budgetMap, _activeMonth, byCat['Phone Bill'] || 0);
 
-    // Available to spend: Normal Spending + Groceries remaining (Sara Allowance is sent to her account, so it is tracked separately)
+    // Available to spend: Normal Spending remaining only
     const totalBudgeted  = BUDGET_ITEMS.reduce((s, cat) => s + (budgetMap[cat] || 0), 0);
     const nsBudget       = incomeGoalAmt != null ? incomeGoalAmt - totalBudgeted : null;
     const nsRemaining    = nsBudget != null ? nsBudget - (byCat['Normal Spending'] || 0) : null;
     const grocRemaining  = (budgetMap['Groceries'] || 0) - (byCat['Groceries'] || 0);
     const saraRemaining  = (budgetMap['Sara Allowance'] || 0) - (byCat['Sara Allowance'] || 0);
-    const flexRemaining  = nsRemaining != null ? nsRemaining + grocRemaining : null;
+    const flexRemaining  = nsRemaining;
     const budgetCycleStartDate = new Date(cycleStart + 'T12:00:00');
     const budgetCycleEnd       = new Date(cycleEnd   + 'T12:00:00');
     const todayMid = new Date(); todayMid.setHours(12, 0, 0, 0);
@@ -814,7 +814,7 @@ async function loadDashboard(silent = false) {
         <div class="nw-value" style="color:${flexRemaining == null ? 'inherit' : flexRemaining >= 0 ? 'var(--green)' : 'var(--red)'}">
           ${_privacyMode ? '••••' : flexRemaining != null ? (flexRemaining < 0 ? '-' : '') + fmtS(Math.abs(flexRemaining)) : '—'}
         </div>
-        <div style="font-size:11px;color:var(--muted);margin-top:4px">Normal Spending · Groceries</div>
+        <div style="font-size:11px;color:var(--muted);margin-top:4px">Normal Spending</div>
         ${perDay != null && daysLabel != null && !_privacyMode ? `<div style="font-size:11px;color:var(--muted);margin-top:3px">${(perDay < 0 ? '-$' : '$') + Math.abs(perDay).toFixed(2)}/day · ${daysLabel}</div>` : ''}
       </div>
       <div class="stat-row two" style="margin-bottom:8px">
