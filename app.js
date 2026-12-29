@@ -414,7 +414,7 @@ function nextMonth(ym) {
 // Baba Allowance is $300 through the 2026-12 cycle and $200 from 2027-01 on.
 // Hospital Bill is $162.80 for 2026-12 through 2027-04 (the last 5 of 15
 // AccessOne payments), then $0 and hidden from 2027-05 on.
-// Subscriptions is $175 from the 2026-12 cycle on.
+// Subscriptions defaults to $175 from the 2026-12 cycle on when no amount is saved.
 // Earlier months keep whatever is stored in Supabase.
 function phoneBillPayerIndex(ym) {
   const [y, m] = ym.split('-').map(Number);
@@ -460,26 +460,33 @@ function hospitalBillBudgetFor(ym) {
   if (ym <= '2027-04') return 162.80;
   return 0;
 }
-function subscriptionsBudgetFor(ym) {
+function savedSubscriptionAmount(saved) {
+  if (saved == null || saved === '') return null;
+  const amount = Number(saved);
+  return Number.isFinite(amount) ? amount : null;
+}
+function subscriptionsBudgetFor(ym, saved) {
   if (!ym || ym < '2026-12') return null;
+  const amount = savedSubscriptionAmount(saved);
+  if (amount != null) return amount;
   return 175;
 }
 function hospitalBillHint(ym) {
   if (hospitalBillBudgetFor(ym) !== 162.80) return '';
   return 'Around the 20th · Last payment Apr 2027';
 }
-function scheduledBudgetAmount(cat, ym) {
+function scheduledBudgetAmount(cat, ym, saved) {
   if (cat === 'Phone Bill') return phoneBillBudgetFor(ym);
   if (cat === 'Baba Allowance') return babaAllowanceBudgetFor(ym);
   if (cat === 'Hospital Bill') return hospitalBillBudgetFor(ym);
-  if (cat === 'Subscriptions') return subscriptionsBudgetFor(ym);
+  if (cat === 'Subscriptions') return subscriptionsBudgetFor(ym, saved);
   return null;
 }
 function applyCycleBudgetLimits(map, ym) {
   const phone = phoneBillBudgetFor(ym);
   const baba = babaAllowanceBudgetFor(ym);
   const hospital = hospitalBillBudgetFor(ym);
-  const subs = subscriptionsBudgetFor(ym);
+  const subs = subscriptionsBudgetFor(ym, map['Subscriptions']);
   if (phone != null) map['Phone Bill'] = phone;
   if (baba != null) map['Baba Allowance'] = baba;
   if (hospital != null) map['Hospital Bill'] = hospital;
@@ -1528,7 +1535,7 @@ async function loadBudget(silent = false) {
     const ordered = BUDGET_ITEMS.map(cat => budgetMap[cat]).filter(Boolean)
       .filter(b => !(b.category === 'Hospital Bill' && hospitalBillBudgetFor(_activeMonth) === 0));
     ordered.forEach(b => {
-      const scheduled = scheduledBudgetAmount(b.category, _activeMonth);
+      const scheduled = scheduledBudgetAmount(b.category, _activeMonth, b.limit_amount);
       if (scheduled != null) b.limit_amount = scheduled;
     });
     ordered.forEach(b => {
@@ -1664,7 +1671,7 @@ async function copyAllFromLastMonth() {
     const updates = BUDGET_ITEMS.filter(cat => currentMap[cat] && (scheduledBudgetAmount(cat, _activeMonth) != null || lastMap[cat] > 0));
     if (!updates.length) { showToast('Nothing to copy', 'info'); return; }
     await Promise.all(updates.map(cat => {
-      const scheduled = scheduledBudgetAmount(cat, _activeMonth);
+      const scheduled = scheduledBudgetAmount(cat, _activeMonth, cat === 'Subscriptions' ? lastMap[cat] : undefined);
       const amount = scheduled != null ? scheduled : lastMap[cat];
       return api('PATCH', 'budgets', `id=eq.${currentMap[cat]}`, { limit_amount: amount });
     }));
@@ -1677,7 +1684,8 @@ async function copyFromLastMonth(currentId, category) {
   const lastMonth = prevMonth(_activeMonth);
   try {
     const rows = await api('GET', 'budgets', `user_id=eq.${currentUserId}&month=eq.${lastMonth}&category=eq.${encodeURIComponent(category)}&select=*`);
-    const scheduled = scheduledBudgetAmount(category, _activeMonth);
+    const previousSubs = category === 'Subscriptions' && rows.length ? savedSubscriptionAmount(rows[0].limit_amount) : null;
+    const scheduled = scheduledBudgetAmount(category, _activeMonth, previousSubs);
     if (scheduled != null) {
       await api('PATCH', 'budgets', `id=eq.${currentId}`, { limit_amount: scheduled });
       showToast(`Set to ${fmt(scheduled)}`, 'success');
