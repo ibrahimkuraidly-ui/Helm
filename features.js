@@ -1029,6 +1029,7 @@ const CASH_ACCOUNTS = [
   { id: 'cap1', name: 'Capital One 360 Checking', short: 'Capital One 360' },
 ];
 const CASH_PAYCHECK = 1040.58; // base weekly take-home per account, paid Thursdays
+const CASH_PER_DIEM = 71; // each $142 per diem is split evenly between the two accounts
 // Built-in expected bills that aren't recurring bills in Helm. Editable from the forecast card.
 const CASH_DEFAULT_ITEMS = [
   { k: 'def-sara', n: "Sara's allowance", d: 5, amt: 1000, a: 'y12' },
@@ -1039,6 +1040,8 @@ const CASH_DEFAULT_ITEMS = [
 let _cashBal = {};
 let _cashItems = [];
 let _cashEnd = null; // picked end date, or null = next 14 days
+let _cashPerDiems = [];
+let _cashPerDiemsFailed = false;
 
 function defaultBillAccount(b) {
   if (b.acct) return b.acct;
@@ -1060,12 +1063,34 @@ function parseCashItemRow(row) {
   };
 }
 
+// Monday of the week before the Monday–Sunday week containing ymd.
+function cashPreviousWeekStart(ymd) {
+  const offset = (parseYmd(ymd).getDay() + 6) % 7;
+  return addDaysYmd(ymd, -offset - 7);
+}
+
+function cashPerDiemCount(thursday, rows) {
+  const start = cashPreviousWeekStart(thursday);
+  const end = addDaysYmd(start, 6);
+  return rows.filter(t => {
+    if (t.type !== 'income' || t.category !== 'Income' || !t.date) return false;
+    const date = String(t.date).slice(0, 10);
+    return date >= start && date <= end && /per\s*-?\s*diem/i.test(String(txnDesc(t) || ''));
+  }).length;
+}
+
 async function loadCashForecast() {
-  const [bals, items] = await Promise.all([
+  let perDiemsFailed = false;
+  const since = cashPreviousWeekStart(localToday());
+  const [bals, items, , perDiems] = await Promise.all([
     api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__cash_bal__&select=id,month,limit_amount,created_at&order=created_at`),
     api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__cash_item__&select=*&order=created_at`),
     _billsCache.length ? Promise.resolve() : loadBills().catch(() => []),
+    apiAll('transactions', `user_id=eq.${currentUserId}&type=eq.income&category=eq.Income&date=gte.${since}&description=ilike.*diem*&select=id,date,type,category,description&order=date.asc,id.asc`)
+      .catch(() => { perDiemsFailed = true; return []; }),
   ]);
+  _cashPerDiems = perDiems;
+  _cashPerDiemsFailed = perDiemsFailed;
   _cashBal = {};
   bals.forEach(r => { _cashBal[r.month] = { id: r.id, amount: parseFloat(r.limit_amount) || 0, at: r.created_at }; });
   _cashItems = items.map(parseCashItemRow);
@@ -1112,9 +1137,13 @@ function thursdaysBetween(from, to) {
 
 // Pure forecast for one account.
 // items: [{key, kind, name, day, amount, acct, h}], isPaid(item, ymd) → true if already paid
-function buildCashForecast(acctId, balance, items, from, to, isPaid) {
+function buildCashForecast(acctId, balance, items, from, to, isPaid, perDiems = []) {
   const events = [];
-  thursdaysBetween(from, to).forEach(ymd => events.push({ ymd, name: 'Paycheck', amount: CASH_PAYCHECK, type: 'in' }));
+  thursdaysBetween(from, to).forEach(ymd => {
+    const count = cashPerDiemCount(ymd, perDiems);
+    const name = count > 0 ? `Paycheck (+${count} per diem${count === 1 ? '' : 's'})` : 'Paycheck';
+    events.push({ ymd, name, amount: round2(CASH_PAYCHECK + count * CASH_PER_DIEM), type: 'in' });
+  });
   items.filter(i => i.acct === acctId && i.amount > 0 && i.day >= 1).forEach(i => {
     monthlyDatesBetween(i.day, from, to).forEach(ymd => {
       if (i.h && ymd <= i.h) return;
@@ -1171,7 +1200,7 @@ function cashForecastCardHtml() {
       html += `<div style="font-size:12px;color:var(--muted);margin-top:4px">Enter this account's current balance to see the forecast.</div></div>`;
       return;
     }
-    const f = buildCashForecast(a.id, b.amount, items, today, to, cashPaidCheck);
+    const f = buildCashForecast(a.id, b.amount, items, today, to, cashPaidCheck, _cashPerDiems);
     html += `<div class="cash-stats">
         <div><div class="stat-label">Balance</div><div class="cash-stat-val">${privVal(fmt(f.start))}</div></div>
         <div><div class="stat-label">Lowest point</div><div class="cash-stat-val" style="color:${f.low < 0 ? 'var(--red)' : 'var(--text)'}">${f.low < 0 ? '−' : ''}${privVal(fmt(f.low))}</div><div class="cash-stat-sub">${shortDate(f.lowDate)}</div></div>
@@ -1198,7 +1227,7 @@ function cashForecastCardHtml() {
   });
   const loose = items.filter(i => i.acct === 'none');
   if (loose.length) html += `<div class="cash-stat-sub" style="margin-top:8px">Not counted (no account): ${loose.map(i => escHtml(i.name)).join(', ')}</div>`;
-  html += `<div class="cash-stat-sub" style="margin-top:6px">Assumes a ${fmt(CASH_PAYCHECK)} paycheck per account each Thursday. "Safe to pull" is the lowest projected balance in the window. Update the balance after money moves.</div></div>`;
+  html += `<div class="cash-stat-sub" style="margin-top:6px">Assumes a ${fmt(CASH_PAYCHECK)} base paycheck per account each Thursday, plus ${fmt(CASH_PER_DIEM)} per account for each per diem logged in the previous week (Monday–Sunday). Weeks with no logged per diems use the base amount only.${_cashPerDiemsFailed ? ' Per diems could not be loaded, so this forecast shows base paychecks only. Refresh to try again.' : ''} "Safe to pull" is the lowest projected balance in the window. Update the balance after money moves.</div></div>`;
   return html;
 }
 
@@ -1966,7 +1995,7 @@ function buildInsightsHtml(data) {
     CASH_ACCOUNTS.forEach(a => {
       const bal = _cashBal[a.id];
       if (!bal) return;
-      const f = buildCashForecast(a.id, bal.amount, items, today, to, cashPaidCheck);
+      const f = buildCashForecast(a.id, bal.amount, items, today, to, cashPaidCheck, _cashPerDiems);
       b += row(`${escHtml(a.short)} forecast to ${fmtDate(to)}`, `low ${money(f.low)} · safe to pull ${money(f.safe)}`, f.low < 0 ? 'red' : null);
       if (f.low < 0) recs.push(`${a.short} is projected to go ${fmt(Math.abs(f.low))} short by ${fmtDate(f.lowDate)}.`);
     });
