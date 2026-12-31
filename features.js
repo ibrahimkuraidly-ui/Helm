@@ -1023,6 +1023,8 @@ function clearQuotesKeyFromSettings() {
 //                  d = day of month (0 = no fixed day), a = y12|cap1|none, o = 1 hides a built-in item,
 //                  h = YYYY-MM-DD through which it is already paid / skipped
 //   bill account assignment lives in the bill's own JSON as "a".
+//   __cash_paid__  month = y12 | cap1                         limit_amount = date (YYYYMMDD) of the latest
+//                  posted paycheck deposit in that account, written by the bank check-in.
 
 const CASH_ACCOUNTS = [
   { id: 'y12', name: 'Y-12 Everyday Checking', short: 'Y-12' },
@@ -1042,6 +1044,7 @@ let _cashItems = [];
 let _cashEnd = null; // picked end date, or null = next 14 days
 let _cashPerDiems = [];
 let _cashPerDiemsFailed = false;
+let _cashPaid = {}; // acctId → { deposit: 'YYYY-MM-DD', syncedOn: 'YYYY-MM-DD' | null }
 
 function defaultBillAccount(b) {
   if (b.acct) return b.acct;
@@ -1082,8 +1085,9 @@ function cashPerDiemCount(thursday, rows) {
 async function loadCashForecast() {
   let perDiemsFailed = false;
   const since = cashPreviousWeekStart(localToday());
-  const [bals, items, , perDiems] = await Promise.all([
+  const [bals, paidRows, items, , perDiems] = await Promise.all([
     api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__cash_bal__&select=id,month,limit_amount,created_at&order=created_at`),
+    api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__cash_paid__&select=id,month,limit_amount&order=created_at`).catch(() => []),
     api('GET', 'budgets', `user_id=eq.${currentUserId}&category=eq.__cash_item__&select=*&order=created_at`),
     _billsCache.length ? Promise.resolve() : loadBills().catch(() => []),
     apiAll('transactions', `user_id=eq.${currentUserId}&type=eq.income&category=eq.Income&date=gte.${since}&description=ilike.*diem*&select=id,date,type,category,description&order=date.asc,id.asc`)
@@ -1093,6 +1097,12 @@ async function loadCashForecast() {
   _cashPerDiemsFailed = perDiemsFailed;
   _cashBal = {};
   bals.forEach(r => { _cashBal[r.month] = { id: r.id, amount: parseFloat(r.limit_amount) || 0, at: r.created_at }; });
+  _cashPaid = {};
+  (paidRows || []).forEach(r => {
+    const deposit = cashPaidMarkerDate(r.limit_amount);
+    const bal = _cashBal[r.month];
+    if (deposit) _cashPaid[r.month] = { deposit, syncedOn: bal ? cashSyncDay(bal.at) : null };
+  });
   _cashItems = items.map(parseCashItemRow);
 }
 
@@ -1135,11 +1145,35 @@ function thursdaysBetween(from, to) {
   return out;
 }
 
+// '__cash_paid__' limit_amount 20261230 → '2026-12-30' (null if it isn't a date).
+function cashPaidMarkerDate(v) {
+  const s = String(Math.round(parseFloat(v) || 0));
+  if (!/^\d{8}$/.test(s)) return null;
+  const ymd = `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+  return ymdOf(parseYmd(ymd)) === ymd ? ymd : null;
+}
+
+// Calendar day (Eastern time) a balance row was last synced.
+function cashSyncDay(at) {
+  if (!at) return null;
+  const d = new Date(at);
+  if (isNaN(d)) return null;
+  return d.toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+}
+
+// True when the Thursday paycheck T is already in the account's synced balance: a paycheck deposit
+// dated Monday–Thursday of that pay week (T-3..T) is recorded, and the balance was synced on or after it.
+function cashPaycheckInBalance(thursday, paid) {
+  if (!paid || !paid.deposit || !paid.syncedOn) return false;
+  return paid.deposit >= addDaysYmd(thursday, -3) && paid.deposit <= thursday && paid.syncedOn >= paid.deposit;
+}
+
 // Pure forecast for one account.
 // items: [{key, kind, name, day, amount, acct, h}], isPaid(item, ymd) → true if already paid
-function buildCashForecast(acctId, balance, items, from, to, isPaid, perDiems = []) {
+function buildCashForecast(acctId, balance, items, from, to, isPaid, perDiems = [], paid = null) {
   const events = [];
   thursdaysBetween(from, to).forEach(ymd => {
+    if (cashPaycheckInBalance(ymd, paid)) return; // already deposited and in the starting balance
     const count = cashPerDiemCount(ymd, perDiems);
     const name = count > 0 ? `Paycheck (+${count} per diem${count === 1 ? '' : 's'})` : 'Paycheck';
     events.push({ ymd, name, amount: round2(CASH_PAYCHECK + count * CASH_PER_DIEM), type: 'in' });
@@ -1200,7 +1234,7 @@ function cashForecastCardHtml() {
       html += `<div style="font-size:12px;color:var(--muted);margin-top:4px">Enter this account's current balance to see the forecast.</div></div>`;
       return;
     }
-    const f = buildCashForecast(a.id, b.amount, items, today, to, cashPaidCheck, _cashPerDiems);
+    const f = buildCashForecast(a.id, b.amount, items, today, to, cashPaidCheck, _cashPerDiems, _cashPaid[a.id]);
     html += `<div class="cash-stats">
         <div><div class="stat-label">Balance</div><div class="cash-stat-val">${privVal(fmt(f.start))}</div></div>
         <div><div class="stat-label">Lowest point</div><div class="cash-stat-val" style="color:${f.low < 0 ? 'var(--red)' : 'var(--text)'}">${f.low < 0 ? '−' : ''}${privVal(fmt(f.low))}</div><div class="cash-stat-sub">${shortDate(f.lowDate)}</div></div>
@@ -1227,7 +1261,7 @@ function cashForecastCardHtml() {
   });
   const loose = items.filter(i => i.acct === 'none');
   if (loose.length) html += `<div class="cash-stat-sub" style="margin-top:8px">Not counted (no account): ${loose.map(i => escHtml(i.name)).join(', ')}</div>`;
-  html += `<div class="cash-stat-sub" style="margin-top:6px">Assumes a ${fmt(CASH_PAYCHECK)} base paycheck per account each Thursday, plus ${fmt(CASH_PER_DIEM)} per account for each per diem logged in the previous week (Monday–Sunday). Weeks with no logged per diems use the base amount only.${_cashPerDiemsFailed ? ' Per diems could not be loaded, so this forecast shows base paychecks only. Refresh to try again.' : ''} "Safe to pull" is the lowest projected balance in the window. Update the balance after money moves.</div></div>`;
+  html += `<div class="cash-stat-sub" style="margin-top:6px">Assumes a ${fmt(CASH_PAYCHECK)} base paycheck per account each Thursday, plus ${fmt(CASH_PER_DIEM)} per account for each per diem logged in the previous week (Monday–Sunday). Weeks with no logged per diems use the base amount only. A Thursday paycheck is left out once that week's paycheck has already been deposited into the account and is included in its balance.${_cashPerDiemsFailed ? ' Per diems could not be loaded, so this forecast shows base paychecks only. Refresh to try again.' : ''} "Safe to pull" is the lowest projected balance in the window. Update the balance after money moves.</div></div>`;
   return html;
 }
 
@@ -1995,7 +2029,7 @@ function buildInsightsHtml(data) {
     CASH_ACCOUNTS.forEach(a => {
       const bal = _cashBal[a.id];
       if (!bal) return;
-      const f = buildCashForecast(a.id, bal.amount, items, today, to, cashPaidCheck, _cashPerDiems);
+      const f = buildCashForecast(a.id, bal.amount, items, today, to, cashPaidCheck, _cashPerDiems, _cashPaid[a.id]);
       b += row(`${escHtml(a.short)} forecast to ${fmtDate(to)}`, `low ${money(f.low)} · safe to pull ${money(f.safe)}`, f.low < 0 ? 'red' : null);
       if (f.low < 0) recs.push(`${a.short} is projected to go ${fmt(Math.abs(f.low))} short by ${fmtDate(f.lowDate)}.`);
     });
